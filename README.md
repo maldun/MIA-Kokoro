@@ -7,6 +7,17 @@ process. It has no user accounts, no web server, no pages and no persona: those 
 Every `python` block below is an example. The blocks run in order in one interpreter (names carry over), in an empty folder, with a scripted model and no
 network. The `output` block after each one is what it prints.
 
+## Tests and quality checks
+
+The repository root is the package itself. From a clone:
+
+    pip install -r requirements-core.txt
+    MIA_TEST_PYTHON=<that interpreter> bash tools/run_tests.sh
+    pip install --require-hashes -r requirements-dev.txt
+    MIA_TEST_PYTHON=<that interpreter> bash tools/quality_gate.sh
+
+The quality gate also needs podman (secret scan) and the `dev-workflow` skill's `constants_check.py` (`SKILLS_DIR`).
+
 ## Set-up
 
 You need Python 3.12 and the packages of `requirements-core.txt` (Flask only for the web routes, `ollama` only if you hand in no model, `psycopg` only for
