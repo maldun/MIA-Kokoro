@@ -10,13 +10,14 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "helpers"))
 
 from markers import mark                                              # noqa: E402
-from mia_kokoro import converted_run, events, library_constants, skill_store_constants  # noqa: E402
+from mia_kokoro import converted_run, events, library as library_module, library_constants, skill_store_constants  # noqa: E402
 from mia_kokoro.library import Library                                # noqa: E402
 from mia_kokoro.skill_store import SkillStore                         # noqa: E402
 from mia_kokoro.storage import Storage                                # noqa: E402
@@ -93,6 +94,25 @@ class Entries(Folders):
         write(os.path.join(self.library, "nodes", "code.tally", "1.json"), json.dumps(OWN_NODE))
         library = Library(self.library)
         self.assertEqual((library.resolve("code.tally@1", "node")["body"], library.errors), ({"function": "own_tally"}, {}))
+
+    def test_a_broken_entry_of_the_agent_leaves_the_default_in_use(self):
+        """Example: an own nodes/check.number/1.json that is no JSON -> its error under the agent's path, check.number@1 is the core's."""
+        path = os.path.join(self.library, "nodes", "check.number", "1.json")
+        write(path, "{")
+        library = Library(self.library)
+        self.assertEqual(list(library.errors), [path])
+        self.assertTrue(library.resolve("check.number@1", "node")["_path"].startswith(library_constants.DEFAULT_LIBRARY_DIR))
+
+    def test_a_higher_version_of_the_core_wins_a_reference_without_version(self):
+        """Example: the core has code.tally@2, the agent code.tally@1 -> "code.tally" is the core's, "code.tally@1" the agent's."""
+        core = os.path.join(self.work, "core")
+        write(os.path.join(core, "nodes", "code.tally", "2.json"), json.dumps(dict(OWN_NODE, version=2, title="The core's tally")))
+        write(os.path.join(self.library, "nodes", "code.tally", "1.json"), json.dumps(OWN_NODE))
+        with mock.patch.object(library_module, "DEFAULT_LIBRARY_DIR", core):
+            library = Library(self.library)
+        self.assertEqual(library.errors, {})
+        self.assertEqual(library.resolve("code.tally", "node")["version"], 2)
+        self.assertEqual(library.resolve("code.tally@1", "node")["title"], OWN_NODE["title"])
 
     def test_an_entry_of_the_user_folder_does_not_replace_a_default(self):
         """Example: data/library with code.tally@1 -> an error under its path, the default stays (versions are immutable, as before the move)."""
