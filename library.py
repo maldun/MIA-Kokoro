@@ -40,6 +40,7 @@ from .library_constants import (
     CASE_POSITIONAL,
     CHILD_KEYS,
     COST_CLASSES,
+    DEFAULT_LIBRARY_DIR,
     ID_RE,
     INDEX_SCHEMA,
     INSERT_CASE,
@@ -202,6 +203,10 @@ def _tally_runs(runs: Iterable[Json]) -> dict[tuple[str, str], _Tally]:
     return table
 
 
+def _is_default(entry: Json) -> bool:
+    return entry["_path"].startswith(DEFAULT_LIBRARY_DIR + os.sep)
+
+
 def _is_retired(entry: Json) -> bool:
     return entry["status"] == "retired"
 
@@ -216,7 +221,10 @@ class Library:
         index_path: str | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        """Read the entries of `shipped_dir` and, if given, `user_dir`.
+        """Read the core's entries, those of `shipped_dir` and, if given, `user_dir`.
+
+        An entry of `shipped_dir` replaces the core's entry of the same ID and
+        version (REQ-KOK-053); one of `user_dir` does not.
 
         Args:
             shipped_dir: The folder of the entries that ship with the app.
@@ -252,7 +260,12 @@ class Library:
             self._index()
 
     def _load_all(self) -> None:
-        for source, root in (("shipped", self.shipped_dir), ("user", self.user_dir)):
+        # the core's first, so that the agent's entries can replace them
+        for source, root in (
+            ("shipped", DEFAULT_LIBRARY_DIR),
+            ("shipped", self.shipped_dir),
+            ("user", self.user_dir),
+        ):
             if not root:
                 continue
             nodes, pipelines = (
@@ -331,7 +344,7 @@ class Library:
             self.errors[path] = "; ".join(problems)
             return
         key = (entry["id"], entry["version"])
-        if key in table:
+        if key in table and not (source == "shipped" and _is_default(table[key])):
             self.errors[path] = (
                 f"{ref_of(*key)} exists already in {table[key]['_path']}"
                 " (versions are immutable, give the change a new version)"

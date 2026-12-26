@@ -4,10 +4,16 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 """The constants of the library of nodes and pipelines: kinds, statuses, limits, SQL."""
 
+import os
 import re
 from types import MappingProxyType
 from typing import Final
 
+# the entries the core brings, offered beside those of every agent (D-1060)
+DEFAULT_LIBRARY_DIR: Final = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "library"
+)
+DEFAULT_NODES_DIR: Final = os.path.join(DEFAULT_LIBRARY_DIR, "nodes")
 NODE_KINDS: Final = ("model", "tool", "code", "script", "ask_user")
 STATUSES: Final = ("draft", "tested", "trusted", "retired")
 # what a selection and an unversioned reference may use

@@ -9,13 +9,16 @@ pipeline a graph that wires nodes by reference. Both are JSON files; this module
 what a valid file looks like (ui/REQUIREMENTS_CORE.md 4a).
 """
 
+import glob
 import hashlib
 import json
+import os
 
 from .json_types import Json, is_dict, is_list
 from .library_constants import (
     BODY_FIELD,
     COST_CLASSES,
+    DEFAULT_NODES_DIR,
     HASH_DIGITS,
     HASH_VERSION,
     ID_RE,
@@ -30,6 +33,7 @@ from .library_constants import (
 __all__ = [
     "LibraryError",
     "content_hash",
+    "node_entries",
     "ref_of",
     "split_ref",
     "validate_node",
@@ -59,6 +63,32 @@ def split_ref(ref: object) -> tuple[str, int | None]:
     if not ID_RE.fullmatch(name) or (at and not version.isdigit()):
         raise LibraryError(f"'{ref}' is not a valid reference (id or id@version)")
     return name, int(version) if version else None
+
+
+def node_entries(nodes_dir: str, *, with_core: bool = True) -> list[Json]:
+    """The node files of `nodes_dir` and of the core, by ID, then in file order.
+
+    An entry of `nodes_dir` replaces the core's entry of the same ID and version. For
+    the readers of the node files that do not need a `Library`.
+
+    Requirements: REQ-KOK-053
+    """
+    own = _read_nodes(nodes_dir)
+    replaced = {(node["id"], node["version"]) for node in own}
+    core = [
+        node
+        for node in (_read_nodes(DEFAULT_NODES_DIR) if with_core else [])
+        if (node["id"], node["version"]) not in replaced
+    ]
+    return sorted(core + own, key=lambda node: node["id"])
+
+
+def _read_nodes(nodes_dir: str) -> list[Json]:
+    nodes: list[Json] = []
+    for path in sorted(glob.glob(os.path.join(nodes_dir, "*", "*.json"))):
+        with open(path, encoding="utf-8") as handle:
+            nodes.append(json.load(handle))
+    return nodes
 
 
 def _is_words(value: object) -> bool:

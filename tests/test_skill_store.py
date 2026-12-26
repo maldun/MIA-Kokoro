@@ -12,6 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from mia_kokoro.skill_store import DEFAULT_BUDGET, SkillError, SkillStore, load_skill, parse_skill      # noqa: E402
+from mia_kokoro.skill_store_constants import DEFAULT_SKILLS_DIR                                     # noqa: E402
 
 TEXT = """---
 name: demo
@@ -99,6 +100,11 @@ class ParseSkill(unittest.TestCase):
             self.assertIn("broken.md", str(caught.exception), word)
 
 
+def own_names(store):
+    """The skills of the store's folder: the core's own skills are offered beside them (REQ-KOK-053, tests/test_default_files.py)."""
+    return [n for n in store.names() if not store.skills[n]["path"].startswith(DEFAULT_SKILLS_DIR)]
+
+
 class Store(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.mkdtemp(prefix="skill-store-")
@@ -123,15 +129,15 @@ class Store(unittest.TestCase):
         bad = self.write("bad.md", "nothing")
         self.write("notes.txt", "ignored")
         store = SkillStore(self.folder)
-        self.assertEqual(store.names(), ["demo"])
+        self.assertEqual(own_names(store), ["demo"])
         self.assertEqual(list(store.errors), [bad])
         self.assertEqual(store.get("demo")["path"], good)
         self.assertIsNone(store.get("missing"))
 
     def test_a_missing_folder_is_an_empty_store(self):
-        """Example: SkillStore("<no such folder>") -> no skills, no errors, reload False."""
+        """Example: SkillStore("<no such folder>") -> no skills of its own, no errors, reload False."""
         store = SkillStore(os.path.join(self.folder, "nope"))
-        self.assertEqual((store.names(), store.errors, store.reload()), ([], {}, False))
+        self.assertEqual((own_names(store), store.errors, store.reload()), ([], {}, False))
 
     def test_reload_sees_changed_new_and_removed_files(self):
         """Example: edit demo.md (new version), add other.md, delete demo.md -> reload True each time, then False when nothing changed."""
@@ -143,10 +149,10 @@ class Store(unittest.TestCase):
         self.assertEqual(store.get("demo")["version"], 4)
         self.write("other.md", TEXT.replace("name: demo", "name: other"))
         self.assertTrue(store.reload())
-        self.assertEqual(store.names(), ["demo", "other"])
+        self.assertEqual(own_names(store), ["demo", "other"])
         os.remove(path)
         self.assertTrue(store.reload())
-        self.assertEqual(store.names(), ["other"])
+        self.assertEqual(own_names(store), ["other"])
 
     def test_a_file_that_becomes_broken_drops_its_skill_and_a_fixed_one_clears_the_error(self):
         """Example: demo.md edited into nonsense -> no skill demo, an error; edited back -> the skill again, no error."""
@@ -154,10 +160,10 @@ class Store(unittest.TestCase):
         store = SkillStore(self.folder)
         self.write("demo.md", "broken", stamp=2_000_000_000)
         store.reload()
-        self.assertEqual((store.names(), list(store.errors)), ([], [path]))
+        self.assertEqual((own_names(store), list(store.errors)), ([], [path]))
         self.write("demo.md", TEXT, stamp=3_000_000_000)
         store.reload()
-        self.assertEqual((store.names(), store.errors), (["demo"], {}))
+        self.assertEqual((own_names(store), store.errors), (["demo"], {}))
 
 
 if __name__ == "__main__":

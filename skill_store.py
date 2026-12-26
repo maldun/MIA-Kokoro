@@ -26,6 +26,7 @@ from .json_types import Json, is_dict
 from .skill_store_constants import (
     BULLET,
     DEFAULT_BUDGET,
+    DEFAULT_SKILLS_DIR,
     FENCE,
     FRONT_MATTER,
     PART_MARK,
@@ -40,6 +41,7 @@ __all__ = [
     "SkillStore",
     "load_skill",
     "parse_skill",
+    "skill_file",
 ]
 
 
@@ -149,18 +151,28 @@ def load_skill(path: str) -> Json:
         return parse_skill(fp.read(), path)
 
 
-class SkillStore:
-    """The skills of a folder, reloaded when a file changed."""
+def skill_file(folder: str, name: str) -> str:
+    """The file `name`.md of `folder`, else the core's; `folder`'s if neither exists.
+
+    Requirements: REQ-KOK-052, REQ-KOK-053
+    """
+    own = os.path.join(folder, name + ".md")
+    core = os.path.join(DEFAULT_SKILLS_DIR, name + ".md")
+    return core if not os.path.isfile(own) and os.path.isfile(core) else own
+
+
+class _Folder:
+    """The skills of one folder, reloaded when a file changed."""
 
     def __init__(self, folder: str) -> None:
-        """Load the skill files of `folder` (it need not exist)."""
+        """Nothing is read before `reload`."""
         self.folder = folder
         self.skills: dict[str, Json] = {}
         self.errors: dict[str, str] = {}  # path -> message of files that did not load
         self._stamps: dict[str, int] = {}
-        self.reload()
 
-    def _paths(self) -> list[str]:
+    def paths(self) -> list[str]:
+        """The skill files of the folder, sorted."""
         if not os.path.isdir(self.folder):
             return []
         return sorted(
@@ -188,7 +200,7 @@ class SkillStore:
         Returns:
             True when something changed.
         """
-        paths, changed = self._paths(), False
+        paths, changed = self.paths(), False
         for path in list(self._stamps):
             if path not in paths:
                 self._stamps.pop(path)
@@ -203,6 +215,46 @@ class SkillStore:
             changed = True
             self._load(path)
         return changed
+
+
+class SkillStore:
+    """The skills of the core and of a folder of the agent, reloaded on change.
+
+    A skill of the folder replaces the core's skill of the same name, and its file the
+    core's file of the same name, also when it does not load.
+
+    Requirements: REQ-KOK-053
+    """
+
+    def __init__(self, folder: str) -> None:
+        """Load the core's skill files and those of `folder` (it need not exist)."""
+        self.folder = folder
+        self.skills: dict[str, Json] = {}
+        self.errors: dict[str, str] = {}  # path -> message of files that did not load
+        self._core = _Folder(DEFAULT_SKILLS_DIR)
+        self._own = _Folder(folder)
+        self.reload()
+
+    def reload(self) -> bool:
+        """Load new and changed files, forget removed ones.
+
+        Returns:
+            True when something changed.
+        """
+        changed = [part.reload() for part in (self._core, self._own)]
+        if not any(changed):
+            return False
+        replaced = {os.path.basename(path) for path in self._own.paths()}
+        self.skills.clear()
+        self.skills.update(
+            (name, skill)
+            for name, skill in self._core.skills.items()
+            if os.path.basename(skill["path"]) not in replaced
+        )
+        self.skills.update(self._own.skills)
+        self.errors.clear()
+        self.errors.update(self._core.errors | self._own.errors)
+        return True
 
     def get(self, name: str) -> Json | None:
         """The skill `name` after a reload, or None."""

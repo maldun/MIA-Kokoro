@@ -32,3 +32,10 @@ packages = ["mia_kokoro", "mia_kokoro.schema", "mia_kokoro.web"]
 
 [tool.setuptools.package-data]
 "mia_kokoro.schema" = ["*.sql"]
+# the skills and library entries the core brings (D-1060)
+"mia_kokoro" = [
+    "skills/*.md",
+    "library/source_trust.json",
+    "library/nodes/*/*.json",
+    "library/pipelines/*/*.json",
+]

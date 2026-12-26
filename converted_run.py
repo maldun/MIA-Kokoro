@@ -29,7 +29,8 @@ from .graph_run import GraphRunner, RunResult, Stage
 from .json_types import Json, is_dict
 from .keywords import add_positional, check_keywords
 from .library import Library
-from .skill_store import load_skill
+from .library_entries import node_entries
+from .skill_store import load_skill, skill_file
 from .storage import Storage
 from .storage_files import FileBackend
 from .toolbox import Toolbox, ToolboxError
@@ -116,11 +117,9 @@ def _folder(path: str | None) -> str:
 
 
 def _latest_nodes(nodes_dir: str) -> Json:
-    """{node id: JSON of its highest version} of library/nodes."""
+    """{node id: JSON of its highest version} of library/nodes and of the core's."""
     latest: Json = {}
-    for path in sorted(glob.glob(os.path.join(nodes_dir, "*", "*.json"))):
-        with open(path, encoding="utf-8") as handle:
-            node = json.load(handle)
+    for node in node_entries(nodes_dir):
         if node["version"] > latest.get(node["id"], {"version": 0})["version"]:
             latest[node["id"]] = node
     return latest
@@ -134,7 +133,7 @@ def _convert(
     Raises:
         ConversionError: If the pipeline cannot be converted.
     """
-    skill = load_skill(os.path.join(_folder(skills_dir), name + ".md"))
+    skill = load_skill(skill_file(_folder(skills_dir), name))
     pipeline = Library(_folder(library_dir)).resolve(skill["pipeline"], "pipeline")
     nodes = _latest_nodes(os.path.join(_folder(library_dir), "nodes"))
     budget: Json = skill.get("budget") or {}
@@ -290,7 +289,7 @@ def _run_graph(prepared: _Prepared, inputs: Any, chosen: ConvertOptions) -> RunR
             _NoEvents(),
             trusted_code=chosen.get("trusted_code", True),
         )
-        box.seed_shipped(os.path.join(library_dir, "nodes"))
+        box.seed_shipped(os.path.join(library_dir, "nodes"), with_core=True)
         box.seed_controls()
         limits = control_flow.Limits(
             seconds=budget.get("seconds"),
@@ -390,7 +389,7 @@ def bound_checks(
     library = Library(library_dir)
     bound: Json = {}
     for name, check in load_checks(folder).items():
-        skill_path = os.path.join(skills_dir, name + ".md")
+        skill_path = skill_file(skills_dir, name)
         if not _fits_skill(check, skill_path, library):
             continue
         # an absolute path stays absolute

@@ -50,10 +50,8 @@ ToolboxError has `code` and `why` (a text for the person).
 """
 
 import builtins
-import glob
 import inspect
 import json
-import os
 import types
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, TypedDict, Unpack
@@ -78,6 +76,7 @@ from .constants import (
 )
 from .json_types import Json, is_dict
 from .keywords import add_positional, check_keywords
+from .library_entries import node_entries
 
 __all__ = [
     "CONTROLS",
@@ -589,24 +588,23 @@ class Toolbox:
         )
 
     @staticmethod
-    def _latest_nodes(nodes_dir: str) -> Mapping[str, Json]:
-        """{ID: node} of nodes_dir/<id>/<version>.json: highest version, not retired."""
+    def _latest_nodes(nodes_dir: str, with_core: bool = False) -> Mapping[str, Json]:
+        """{ID: node} of nodes_dir: highest version, not retired."""
         latest: dict[str, Json] = {}
-        for path in sorted(glob.glob(os.path.join(nodes_dir, "*", "*.json"))):
-            with open(path, encoding="utf-8") as handle:
-                node = json.load(handle)
+        for node in node_entries(nodes_dir, with_core=with_core):
             newest = latest.get(node["id"], {"version": 0})["version"]
             if node.get("status") != "retired" and node["version"] > newest:
                 latest[node["id"]] = node
         return latest
 
-    def seed_shipped(self, nodes_dir: str) -> None:
+    def seed_shipped(self, nodes_dir: str, *, with_core: bool = False) -> None:
         """One entry per ID of nodes_dir/<id>/<version>.json, shipped and trusted.
 
         The highest version that is not retired (REQ-WFM-056). A second call adds
-        nothing.
+        nothing. `with_core`: the core's nodes too (REQ-KOK-052).
         """
-        for tid, node in sorted(self._latest_nodes(nodes_dir).items()):
+        latest = self._latest_nodes(nodes_dir, with_core)
+        for tid, node in sorted(latest.items()):
             if tid in self.library.list_ids("transforms"):
                 continue
             doc: Json = {

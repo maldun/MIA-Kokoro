@@ -4,10 +4,15 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 """The constants of the skill files: the default budget, the patterns of the parts."""
 
+import os
 import re
 from types import MappingProxyType
 from typing import Final
 
+# the skills the core brings, offered beside those of every agent (D-1060)
+DEFAULT_SKILLS_DIR: Final = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "skills"
+)
 DEFAULT_BUDGET: Final = MappingProxyType({"steps": 50, "seconds": 600})
 
 FRONT_MATTER: Final = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)

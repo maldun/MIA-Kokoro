@@ -202,7 +202,8 @@ the agent's own table
 
 ## A skill, its pipeline and its nodes
 
-Three kinds of files make a task. The core does not ship them: you write yours (or use the `library/` and `skills/` folders next to `mia_kokoro`).
+Three kinds of files make a task. The core brings the ones its context builder, extraction and verification use (see "What the core brings"); you write the
+others.
 
 - `library/nodes/<id>/<version>.json`: one step. `id`, `version`, `title`, `kind` (`model`, `tool`, `code`, `script`, `ask_user`), `body`, `status`
   (`draft`, `tested`, `trusted`, `retired`). A `model` node needs `body.template` and may have `body.system` and `body.schema`; variables are `{{name}}`. A
@@ -293,6 +294,17 @@ print(services.core.check())
 ```
 
 `tally` is one of the core's functions. It counts the verdicts and gives `status` `pass`, `fail` or `inconclusive`.
+
+## What the core brings
+
+The package holds `skills/`, `library/nodes/`, `library/pipelines/` and `library/source_trust.json`: the skills `context_build`, `context_build_full`,
+`extract_claims`, `extract_claims_rules`, `verify_claim` and `verify_computable`, the `context.build`, `extract.*` and `verify.*` pipelines and the nodes
+they use, with the generic `check.*` nodes. They are offered beside yours; your folders need to hold only your own entries.
+
+Your entry replaces the core's without an error: a skill of the same name (or a file of the same name), a node or pipeline with the same ID and version in
+`library_dir`. An entry in the user folder of a `Library` does not: versions are immutable. The folders are
+`mia_kokoro.skill_store_constants.DEFAULT_SKILLS_DIR` and `mia_kokoro.library_constants.DEFAULT_LIBRARY_DIR`. The example above replaces
+`verify.single@1` and `view.verdict@1` of the core with its own.
 
 ## Running a workflow
 
@@ -433,7 +445,8 @@ rules_broken ['connection_endpoints']
 ```
 
 The `steps` of `read_graph` mark every step `untrusted` ("it is not in the toolbox") until the toolbox holds it. `services.toolbox.seed_shipped(folder)`
-adds the library nodes of `folder` (`library/nodes`) as trusted entries.
+adds the library nodes of `folder` (`library/nodes`) as trusted entries; `with_core=True` adds the core's
+too.
 
 ```python
 print(services.reader.read_graph(graph_id)["steps"]["step.judge"]["trust"])
@@ -500,13 +513,12 @@ To confirm a proposal, remove its `proposed` field and save the graph with `serv
 ### Building a context graph from a document
 
 Building asks the model for proposals and checks each against the document. It runs the skill `context_build` (`full` model: `context_build_full`) with
-the pipeline `context.build` and its nodes. These files are **not** part of the package: use `skills/` and `library/` of the folder that holds
-`mia_kokoro`, or copy them. The model is asked for `{"entities": [{"name", "quote"}], "relations": []}` and for `{"definitions": [], "facts": []}`.
+the pipeline `context.build` and its nodes. These files are part of the package. The model is asked for `{"entities": [{"name", "quote"}], "relations": []}` and for `{"definitions": [], "facts": []}`.
 
 `services.builder_runs.start(file_name, data_bytes, graph_id, "light", author)` accepts `.txt`, `.md` and `.pdf`, needs a stored context graph and
 returns a run ID; `result(run)` has `state` `running`, `done` or `failed`. A refused document or graph raises `graph_service.BuilderRefused` with
 `.code` (`unknown_format`, `no_text`, `unknown_graph`, ...). `services.build_context(name, data, graph_items, model)` returns the proposals without
-saving. The block below is run by the repository's tests with its `library/` and `skills/`, not by this description's check.
+saving. The block below is run by the repository's tests, not by this description's check.
 
 ```python-repository
 import json, os, tempfile, time
@@ -742,5 +754,5 @@ For your own wiring `kokoro_setup.make_services` takes the objects (backend, sto
 - A stored graph run records the run and its start and end, not the events of single nodes; a skill that asks the user, and a pipeline that cannot be
   converted, run on the plain pipeline runner.
 - A stored graph run does not use the transforms of `services.toolbox` (see "Trust").
-- The package ships no skills, no library entries, no pages and no accounts.
+- The package ships no chat, speech or research skills, no pages and no accounts.
 - Builder runs live in memory: a restart forgets them.

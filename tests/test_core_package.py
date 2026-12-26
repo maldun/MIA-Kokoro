@@ -85,6 +85,18 @@ class Installed(unittest.TestCase):
         cwd = tempfile.mkdtemp(dir=self.work)
         return run(sys.executable, "-I", "-c", AGENT, target, REPO, cwd=cwd).splitlines()
 
+    @mark.req("REQ-KOK-052")
+    def test_the_installed_core_holds_its_skills_and_library_entries(self):
+        """Given the core installed from a folder and from a commit's archive, Then every file of skills/ and library/ is in the package."""
+        def files(root):
+            return sorted(os.path.relpath(os.path.join(at, name), root) for part in ("skills", "library")
+                          for at, _dirs, names in os.walk(os.path.join(root, part)) for name in names)
+
+        expected = files(REPO)
+        self.assertIn(os.path.join("library", "source_trust.json"), expected)
+        for target in (self.plain, self.archived):
+            self.assertEqual(files(os.path.join(target, "mia_kokoro")), expected)
+
     @mark.req("REQ-KOK-050")
     def test_an_agent_builds_on_the_installed_core_with_no_file_of_mia(self):
         """Given the core installed from a copy of its folder, When an agent builds its services, Then it works, with the schema as package data and no commit to report."""
