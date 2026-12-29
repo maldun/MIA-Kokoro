@@ -17,9 +17,18 @@ import uuid
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 
-from . import context_builder, graph_model, graph_profiles, graph_rule_set
+# the modules, not their names: the public names of this module stay as they were
+from . import (
+    context_builder,
+    graph_edit,
+    graph_edit_constants,
+    graph_model,
+    graph_profiles,
+    graph_rule_set,
+    graph_service_constants,
+)
 from .graph_edit import (
     HEADER_FIELDS,
     KIND_HEADER_FIELDS,
@@ -192,9 +201,15 @@ class GraphReader:
         record_id = f"{graph_id}/{entry['version']:d}"
         try:
             doc = self.storage.get("graph_changes", record_id)["doc"]
+            # the first version made by an editor has no version before it: stored as 0
+            # (IF-302 v16), answered as null (IF-104 v4 route 15)
+            first = (
+                doc["kind"] == "editor"
+                and doc["from_version"] == graph_edit_constants.NO_VERSION
+            )
             record: Json = {
                 "kind": doc["kind"],
-                "from_version": doc["from_version"],
+                "from_version": None if first else doc["from_version"],
                 "entries": doc["entries"],
             }
         except StorageError as err:
@@ -287,6 +302,16 @@ def a_place(xy: object) -> bool:
     return is_dict(xy) and _finite_number(xy.get("x")) and _finite_number(xy.get("y"))
 
 
+def _is_new_id(value: object, id_max_chars: int) -> TypeGuard[str]:
+    """An ID of 1 to `id_max_chars` safe characters that is not `.` or `..`."""
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= id_max_chars
+        and graph_service_constants.GRAPH_ID_CHARACTERS.fullmatch(value) is not None
+        and value not in graph_service_constants.GRAPH_ID_RESERVED
+    )
+
+
 def _is_version(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -343,6 +368,30 @@ def _step_data(source: Json, stored: Json, step: str, name: str) -> Json:
     # a deep copy: a later change of either step leaves the other as it was
     # (REQ-API-096)
     return deepcopy(_data(node))
+
+
+# two creations of one new ID at once give one version and one refusal; the lock is
+# the process's, so it holds for every writer of it
+_CREATING = threading.Lock()
+
+
+def _empty_graph(graph_id: str, kind: str, body: Json) -> Json:
+    """The graph with no steps and no connections of `kind` (IF-104 v4 route 15)."""
+    description = body.get("description")
+    graph: Json = {
+        "id": graph_id,
+        "context_graph_id": "",
+        "testbench_id": "",
+        "description": description if isinstance(description, str) else "",
+        "nodes": [],
+        "edges": [],
+    }
+    if kind == "workflow":  # a workflow graph keeps the shape it had before
+        return graph
+    graph["kind"] = kind
+    if kind == "context":
+        graph.update(categories=[], relations=[])
+    return graph
 
 
 class GraphWriter:
@@ -417,6 +466,43 @@ class GraphWriter:
             "logged": logged,
             "entries": entries,
         }
+
+    def create(self, body: object, author: str, id_max_chars: int) -> Json:
+        """Store an empty graph of the sent kind as version 1, or refuse (route 15).
+
+        The refusals come in the order of the contract: the ID, the kind (not a text,
+        unknown, not editable), the ID in use, then the rules and record checks as a
+        save does. A refusal writes nothing.
+        """
+        sent: Json = body if is_dict(body) else {}
+        graph_id, kind = sent.get("id"), sent.get("kind")
+        if not _is_new_id(graph_id, id_max_chars):
+            raise RefusedError(HTTP_UNPROCESSABLE, "invalid", detail="id")
+        if not isinstance(kind, str):
+            raise RefusedError(HTTP_UNPROCESSABLE, "invalid", detail="kind")
+        entry = graph_profiles.kinds_answer()["kinds"].get(kind)
+        if entry is None:
+            raise RefusedError(HTTP_UNPROCESSABLE, "unknown_kind", kind=kind)
+        if not entry["editable"]:
+            raise RefusedError(
+                HTTP_UNPROCESSABLE, "not_editable", kind=kind, reason=entry["reason"]
+            )
+        with _CREATING:
+            if self._stored(graph_id):
+                raise RefusedError(HTTP_CONFLICT, "graph_exists")
+            version, _ = graph_edit.keep_first(
+                self.storage, graph_id, _empty_graph(graph_id, kind, sent), author
+            )
+        return {"graph": graph_id, "kind": kind, "version": version}
+
+    def _stored(self, graph_id: str) -> bool:
+        try:
+            self.storage.get("graphs", graph_id)
+        except StorageError as err:
+            if err.code == "not_found":
+                return False
+            raise
+        return True
 
     def restore(self, graph_id: str, body: object, author: str) -> Json:
         """The content of an earlier version as a new version with a `restore` entry.

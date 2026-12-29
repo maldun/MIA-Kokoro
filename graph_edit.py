@@ -25,6 +25,7 @@ from .graph_edit_constants import (
     HEADER_FIELDS,
     KEEP_POSITIONAL,
     KIND_HEADER_FIELDS,
+    NO_VERSION,
     STEP_OPS,
     UNPROCESSABLE,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "editor_entries",
     "header_of",
     "keep",
+    "keep_first",
     "problems_of",
     "restore_version",
     "stored_call",
@@ -434,6 +436,37 @@ def keep(
         "entries": entries,
     }
     return version, len(entries), _log(storage, graph_id, version, record, author)
+
+
+def keep_first(
+    storage: Storage, graph_id: str, graph: Json, author: str
+) -> tuple[int, bool]:
+    """Keep `graph` as the first version of `graph_id` with its record of changes.
+
+    The same rules and record checks as `keep`; the record has no entries and
+    `from_version` 0, which IF-302 v16 allows for a first version and route 7 answers
+    as null for kind `editor` (IF-104 v4 route 15). The caller has seen the ID is free.
+
+    Returns:
+        (version, whether the record was written).
+    """
+    rules = graph_rule_set.rule_report(graph)
+    if rules:
+        raise RefusedError(UNPROCESSABLE, "rules_broken", rules=rules)
+    result = graph_model.GraphModel(storage, author=author).save_graph(graph)
+    version = result.version
+    if not result.saved or version is None:  # a saved result has its version
+        raise RefusedError(
+            UNPROCESSABLE, "refused", rule=result.rule, detail=result.detail
+        )
+    record: Json = {
+        "graph": graph_id,
+        "version": version,
+        "from_version": NO_VERSION,
+        "kind": "editor",
+        "entries": [],
+    }
+    return version, _log(storage, graph_id, version, record, author)
 
 
 def _log(
