@@ -74,5 +74,15 @@ CONTROL_CODE: Final = (
     "    return ops.control_step(inputs, outputs, node)\n"
 )
 
+# IF-203 v6 (REQ-CODE-001 to 008): a code step has a connection of this role from the
+# data step with its code text (D-426), or names the shipped code tool (D-729)
+CODE_ROLE: Final = "code"
+CODE_TOOL: Final = "code.python"
+SETTINGS_ROLE: Final = "settings"  # the connections that bring the settings (D-740)
+# why a code step may not run, in the order they are asked (REQ-CODE-006 to 008)
+MALFORMED_CODE_STEP: Final = "malformed_code_step"
+TOOL_UNTRUSTED: Final = "tool_untrusted"
+STEP_UNTRUSTED: Final = "step_untrusted"
+
 # Toolbox(): the options that may be given by position, in their order
 TOOLBOX_POSITIONAL: Final = ("trusted_code",)

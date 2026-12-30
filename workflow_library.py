@@ -19,7 +19,7 @@ not_found, conflict, not_promotable.
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol, TypedDict, TypeGuard, Unpack
 
-from . import context_graph, graph_edit, snapshot_store
+from . import context_graph, graph_edit, graph_tables, snapshot_store
 from .constants import MODEL_KEY, MODEL_LIGHT_KEY
 from .json_types import Json, is_dict, is_list
 from .keywords import add_positional
@@ -36,6 +36,7 @@ from .workflow_library_constants import (
     PROMOTED,
     SNAPSHOTS,
     STATUSES,
+    STEP_TRUST,
     TRANSFORM_FIELDS,
     TRANSFORM_META,
     WORKFLOW_META,
@@ -815,6 +816,31 @@ class WorkflowLibrary:
             fields["evidence"] = evidence
         meta = self.set_meta(record_id, author, **fields)
         return {"lifecycle": meta["lifecycle"]}
+
+    # --- step trust (IF-203 v6, A-262): the records of the table `step_trust`; who may
+    # write them is the rule of the toolbox, as for `set_trust` ---
+
+    def put_step_trust(
+        self, graph_id: str, step_id: str, doc: Json, author: str
+    ) -> dict[str, int]:
+        """One new version of the trust record of a code step.
+
+        A document that IF-302 refuses is invalid/schema with the field as detail, and
+        nothing is written.
+
+        Requirements: REQ-CODE-001, REQ-CODE-004.
+        """
+        record_id = graph_tables.scoped(graph_id, step_id)
+        saved = _storage_call(self._storage.put, STEP_TRUST, record_id, doc, author)
+        return {"version": saved["version"]}
+
+    def step_trust_history(self, graph_id: str, step_id: str) -> list[Json]:
+        """The trust records of a code step, oldest first; [] when it has none."""
+        record_id = graph_tables.scoped(graph_id, step_id)
+        return [
+            _storage_call(self._storage.get, STEP_TRUST, record_id, number)["doc"]
+            for number in range(1, self._newest(STEP_TRUST, record_id) + 1)
+        ]
 
     def _known_transform(self, record_id: str) -> None:
         if record_id not in self._storage.ids("transforms"):

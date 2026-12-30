@@ -23,6 +23,7 @@ TABLE_NAMES: Final = (
     "snapshots",
     "arrangements",
     "graph_changes",
+    "step_trust",
 )
 TABLES: Final = MappingProxyType(
     {
@@ -49,6 +50,8 @@ REQUIRED: Final = MappingProxyType(
         "snapshots": ("name", "time", "author", "items", "pins"),
         "arrangements": ("graph", "positions"),
         "graph_changes": ("graph", "version", "from_version", "kind", "entries"),
+        # IF-302 v17 (A-263, REQ-CODE-001): the owner's trust in a code step
+        "step_trust": ("fingerprint", "by", "time"),
         "runs": ("workflow", "workflow_version", "model_pin", "benchmark_version"),
     }
 )

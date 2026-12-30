@@ -22,6 +22,8 @@ NEEDS: Final = ("specification", "benchmark")
 # IF-302 v3 (A-15): the lifecycle of a workflow is one record of this table
 WORKFLOW_META: Final = "workflow_meta"
 TRANSFORM_META: Final = "transform_meta"
+# IF-302 v17: one record per "<graph ID>/<step ID>", a new version for every change
+STEP_TRUST: Final = "step_trust"
 # the fields of a transform's meta record and their types (None: checked by the table,
 # which knows the two lists of values)
 TRANSFORM_FIELDS: Final = MappingProxyType(

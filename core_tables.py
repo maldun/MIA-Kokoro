@@ -78,6 +78,10 @@ def _text(value: Any, _doc: Json) -> bool:
     return isinstance(value, str) and value != ""
 
 
+def _text_or_none(value: Any, doc: Json) -> bool:
+    return value is None or _text(value, doc)
+
+
 def _any_text(value: Any, _doc: Json) -> bool:
     return isinstance(value, str)
 
@@ -182,6 +186,8 @@ _CHECKS: Final[MappingProxyType[str, Checks]] = MappingProxyType(
             ("kind", _one_of(CHANGE_KINDS)),
             ("entries", _list),
         ),
+        # IF-302 v17 (A-263, REQ-CODE-004): no fingerprint once the trust is taken back
+        "step_trust": (("fingerprint", _text_or_none), ("by", _text), ("time", _text)),
     }
 )
 

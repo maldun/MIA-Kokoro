@@ -44,7 +44,14 @@ library of T-06 replaces the mock without a change here.
 - Toolbox(..., trusted_code=False) refuses the run of every trusted transform with
   ToolboxError("trusted_code_off") (IF-406 v2, REQ-KOK-045); an untrusted one is
   "untrusted" as before.
-ToolboxError has `code` and `why` (a text for the person).
+- fingerprint(graph, step_id), trust_step, untrust_step, step_trust, step_trust_history,
+  changed_since_trusted and run_check: the owner's trust in one code step of a graph
+  (IF-203 v6, A-262), apart from the trust of its tool. The graph is passed as a value;
+  only the owner writes, ToolboxError("owner_only") for any other account;
+  "unknown_step", "invalid" with rule "not_code_step" and "not_trusted" name the step
+  as detail.
+ToolboxError has `code` and `why` (a text for the person); `rule` and `detail` where the
+contract names them.
 - seed_shipped(nodes_dir): see the method (REQ-WFM-056); shipped entries hold thin code
   text that calls common_operations (T-CV-03b).
 """
@@ -52,31 +59,36 @@ ToolboxError has `code` and `why` (a text for the person).
 import builtins
 import inspect
 import json
+import time
 import types
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, TypedDict, Unpack
 
 import jsonschema
 
-from . import common_operations
+from . import code_steps, common_operations
 from .constants import (
     CONTROL_CODE,
     CONTROLS,
     EXCHANGE_SCHEMA,
     IMPORT_OPS,
     LIFECYCLE,
+    MALFORMED_CODE_STEP,
     REASON_IMPORTED,
     REASON_UNTRUSTED_BY_ACCOUNT,
     REASON_UNTRUSTED_BY_OWNER,
     REFUSED,
     SHIPPED_AUTHOR,
     SHIPPED_EVIDENCE,
+    STEP_UNTRUSTED,
+    TOOL_UNTRUSTED,
     TOOLBOX_POSITIONAL,
     TRUST,
 )
 from .json_types import Json, is_dict
 from .keywords import add_positional, check_keywords
 from .library_entries import node_entries
+from .storage_constants import TIME_FORMAT
 
 __all__ = [
     "CONTROLS",
@@ -184,10 +196,20 @@ def _exchange_validator() -> Any:
 class ToolboxError(Exception):
     """A refusal of the toolbox: `code` names it, `why` is a text for the person."""
 
-    def __init__(self, code: str, why: str = "") -> None:
-        """Make the error from its code and the text for the person."""
+    def __init__(
+        self,
+        code: str,
+        why: str = "",
+        rule: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Make the error from its code and the text for the person.
+
+        `rule` and `detail` are those of the contract (IF-203 v6), None elsewhere.
+        """
         super().__init__(f"{code}: {why}")
         self.code, self.why = code, why
+        self.rule, self.detail = rule, detail
 
 
 class _Library(Protocol):
@@ -219,6 +241,16 @@ class _Library(Protocol):
 
     def get_lifecycle(self, tid: str, /) -> str:
         """The lifecycle of a transform."""
+        ...
+
+    def put_step_trust(
+        self, graph_id: str, step_id: str, doc: Json, author: str, /
+    ) -> Any:
+        """Write one new version of the trust record of a code step."""
+        ...
+
+    def step_trust_history(self, graph_id: str, step_id: str, /) -> list[Json]:
+        """The trust records of a code step, oldest first."""
         ...
 
 
@@ -435,6 +467,123 @@ class Toolbox:
             self.library.set_meta(tid, account, trust=value, reason=reason)
         else:
             self.library.set_trust(tid, value, account)
+
+    # --- the owner's trust in a code step of a graph (IF-203 v6, A-262) ---
+
+    @staticmethod
+    def _known_step(graph: Json, step_id: str) -> None:
+        if not code_steps.has_step(graph, step_id):
+            raise ToolboxError(
+                "unknown_step", f"The graph has no step {step_id}.", detail=step_id
+            )
+
+    @staticmethod
+    def fingerprint(graph: Json, step_id: str) -> str:
+        """The fingerprint of what a code step runs, 64 hex digits (REQ-CODE-003)."""
+        Toolbox._known_step(graph, step_id)
+        return code_steps.fingerprint(graph, step_id)
+
+    def _put_step_trust(
+        self, graph: Json, step_id: str, fingerprint: str | None, account: str
+    ) -> Json:
+        """Write the trust record of a step with the account and the time of now."""
+        now = time.strftime(TIME_FORMAT, time.gmtime())
+        record: Json = {"fingerprint": fingerprint, "by": account, "time": now}
+        self.library.put_step_trust(graph["id"], step_id, record, account)
+        return record
+
+    def _owned_step(self, graph: Json, step_id: str, account: str) -> None:
+        """Refuse an account that is not the owner, then a step that is not there."""
+        if not self.is_owner(account):
+            raise ToolboxError("owner_only", "Only the owner trusts a code step.")
+        self._known_step(graph, step_id)
+
+    def trust_step(self, graph: Json, step_id: str, account: str) -> Json:
+        """Trust a code step with the content it has in `graph`.
+
+        Requirements: REQ-CODE-001, REQ-CODE-002.
+        """
+        self._owned_step(graph, step_id, account)
+        if not code_steps.is_well_formed(graph, step_id):
+            raise ToolboxError(
+                "invalid",
+                f"{step_id} is not a step with one code text.",
+                rule="not_code_step",
+                detail=step_id,
+            )
+        content = code_steps.fingerprint(graph, step_id)
+        record = self._put_step_trust(graph, step_id, content, account)
+        return {"graph": graph["id"], "step": step_id, "trusted": True, **record}
+
+    def untrust_step(self, graph: Json, step_id: str, account: str) -> Json:
+        """Take the trust back; the earlier records stay readable.
+
+        Requirements: REQ-CODE-002, REQ-CODE-004.
+        """
+        self._owned_step(graph, step_id, account)
+        if self.step_trust(graph["id"], step_id) is None:
+            raise ToolboxError(
+                "not_trusted", f"{step_id} is not trusted.", detail=step_id
+            )
+        record = self._put_step_trust(graph, step_id, None, account)
+        return {
+            "graph": graph["id"],
+            "step": step_id,
+            "trusted": False,
+            "by": record["by"],
+            "time": record["time"],
+        }
+
+    def step_trust_history(self, graph_id: str, step_id: str) -> list[Json]:
+        """The trust records of a step, oldest first; a take-back has no fingerprint."""
+        return self.library.step_trust_history(graph_id, step_id)
+
+    def step_trust(self, graph_id: str, step_id: str) -> Json | None:
+        """The current trust record of a step, None when it is not trusted."""
+        history = self.step_trust_history(graph_id, step_id)
+        return history[-1] if history and history[-1]["fingerprint"] else None
+
+    def changed_since_trusted(self, graph: Json, step_id: str) -> bool:
+        """Whether a trusted code step runs something else than what was trusted.
+
+        False for a step that is not a well formed code step (D-720).
+
+        Requirements: REQ-CODE-014.
+        """
+        if not code_steps.is_well_formed(graph, step_id):
+            return False
+        record = self.step_trust(graph["id"], step_id)
+        content = code_steps.fingerprint(graph, step_id)
+        return record is not None and record["fingerprint"] != content
+
+    def _tool_trusted(self, tid: Any) -> bool:
+        """Whether the toolbox has the tool and it is trusted."""
+        known = tid in self.library.list_ids("transforms")
+        return known and self._latest(tid)["trust"] == "trusted"
+
+    def _step_refusal(self, graph: Json, step_id: str) -> str | None:
+        """The first reason why a code step may not run, None when it may."""
+        if not code_steps.is_well_formed(graph, step_id):
+            return MALFORMED_CODE_STEP
+        if not self._tool_trusted(code_steps.tool_id(graph, step_id)):
+            return TOOL_UNTRUSTED
+        if self.step_trust(graph["id"], step_id) is None:
+            return STEP_UNTRUSTED
+        return None
+
+    def run_check(self, graph: Json) -> list[Json]:
+        """The code steps that may not run, in the order of the graph, each with why.
+
+        Asked once before any step. Only the records count: a `trusted` in the graph's
+        own data is not read, and a step changed since it was trusted is not refused.
+
+        Requirements: REQ-CODE-005 to REQ-CODE-008, REQ-CODE-015.
+        """
+        refusals = (
+            (step_id, self._step_refusal(graph, step_id))
+            for step_id in code_steps.code_step_ids(graph)
+        )
+        return [{"step": step, "reason": why} for step, why in refusals if why]
 
     @staticmethod
     def _value_refusal(value: str, evidence: Any) -> ToolboxError | None:
