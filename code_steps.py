@@ -15,7 +15,14 @@ from typing import Any
 from .constants import CODE_ROLE, CODE_TOOL, SETTINGS_ROLE
 from .json_types import Json
 
-__all__ = ["code_step_ids", "fingerprint", "has_step", "is_well_formed", "tool_id"]
+__all__ = [
+    "code_input",
+    "code_step_ids",
+    "fingerprint",
+    "has_step",
+    "is_well_formed",
+    "tool_id",
+]
 
 
 def _data(item: Json) -> Json:
@@ -79,6 +86,20 @@ def is_well_formed(graph: Json, step_id: str) -> bool:
     ]
     data_steps = {n["id"] for n in graph["nodes"] if _data(n).get("type") == "data"}
     return len(sources) == 1 and sources[0] in data_steps
+
+
+def code_input(graph: Json, step_id: str) -> tuple[str, Any]:
+    """The input name and the stored code text of a well formed code step.
+
+    The name is the one the runner hands the value over with.
+    """
+    edge = next(
+        edge
+        for edge in graph["edges"]
+        if edge["to"] == step_id and _role(edge) == CODE_ROLE
+    )
+    name = _data(edge).get("as", edge["from"])
+    return name, _values(graph, step_id, CODE_ROLE)[0]
 
 
 def fingerprint(graph: Json, step_id: str) -> str:

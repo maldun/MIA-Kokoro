@@ -50,6 +50,10 @@ library of T-06 replaces the mock without a change here.
   only the owner writes, ToolboxError("owner_only") for any other account;
   "unknown_step", "invalid" with rule "not_code_step" and "not_trusted" name the step
   as detail.
+- Toolbox(..., sandbox=None): where code steps run, an object with `available` and
+  run(code, data) (D-741). seed_code_tool() puts the entry code.python, untrusted;
+  run_code_step(graph, step_id, inputs) -> the result of the step's code text in the
+  sandbox (REQ-CODE-010 to 012).
 ToolboxError has `code` and `why` (a text for the person); `rule` and `detail` where the
 contract names them.
 - seed_shipped(nodes_dir): see the method (REQ-WFM-056); shipped entries hold thin code
@@ -68,12 +72,15 @@ import jsonschema
 
 from . import code_steps, common_operations
 from .constants import (
+    CODE_TOOL,
+    CODE_TOOL_WHY,
     CONTROL_CODE,
     CONTROLS,
     EXCHANGE_SCHEMA,
     IMPORT_OPS,
     LIFECYCLE,
     MALFORMED_CODE_STEP,
+    NO_SANDBOX,
     REASON_IMPORTED,
     REASON_UNTRUSTED_BY_ACCOUNT,
     REASON_UNTRUSTED_BY_OWNER,
@@ -262,6 +269,38 @@ class _Events(Protocol):
         ...
 
 
+class _SandboxResult(Protocol):
+    """What the toolbox reads of a sandbox run (sandbox.SandboxResult)."""
+
+    @property
+    def status(self) -> str:
+        """`ok`, or why there is no result."""
+        ...
+
+    @property
+    def result(self) -> Any:
+        """What the code set as its result."""
+        ...
+
+    @property
+    def error(self) -> Json | None:
+        """The error with its `message`."""
+        ...
+
+
+class _Sandbox(Protocol):
+    """Where the code of a code step runs (D-741)."""
+
+    @property
+    def available(self) -> bool:
+        """Whether it can run code now."""
+        ...
+
+    def run(self, code: str, data: Any = None, /) -> _SandboxResult:
+        """Run the code with the data as its input."""
+        ...
+
+
 class ToolboxOptions(TypedDict, total=False):
     """The settings of a `Toolbox` besides its library, owner check and event record."""
 
@@ -269,6 +308,7 @@ class ToolboxOptions(TypedDict, total=False):
     shipped_author: str
     shipped_evidence: str
     reason_imported: str
+    sandbox: _Sandbox | None
 
 
 class Toolbox:
@@ -287,7 +327,8 @@ class Toolbox:
         `trusted_code` False (the setting of kokoro_setup, REQ-KOK-045): no trusted
         transform runs in this agent's process; the untrusted rules are unchanged.
         `shipped_author`, `shipped_evidence` and `reason_imported` are the settings of
-        that name (REQ-KOK-037).
+        that name (REQ-KOK-037). `sandbox` is where code steps run; without one none
+        runs (REQ-CODE-009, D-741).
         """
         given = ToolboxOptions(
             **add_positional(
@@ -300,6 +341,7 @@ class Toolbox:
         self.shipped_author = given.get("shipped_author", SHIPPED_AUTHOR)
         self.shipped_evidence = given.get("shipped_evidence", SHIPPED_EVIDENCE)
         self.reason_imported = given.get("reason_imported", REASON_IMPORTED)
+        self.sandbox = given.get("sandbox")
 
     def _latest(self, tid: str) -> Json:
         self._known(tid)
@@ -561,29 +603,71 @@ class Toolbox:
         known = tid in self.library.list_ids("transforms")
         return known and self._latest(tid)["trust"] == "trusted"
 
-    def _step_refusal(self, graph: Json, step_id: str) -> str | None:
+    def _step_refusal(
+        self, graph: Json, step_id: str, sandbox_available: bool
+    ) -> str | None:
         """The first reason why a code step may not run, None when it may."""
-        if not code_steps.is_well_formed(graph, step_id):
-            return MALFORMED_CODE_STEP
-        if not self._tool_trusted(code_steps.tool_id(graph, step_id)):
-            return TOOL_UNTRUSTED
-        if self.step_trust(graph["id"], step_id) is None:
-            return STEP_UNTRUSTED
-        return None
+        tool = code_steps.tool_id(graph, step_id)
+        demands = (
+            (MALFORMED_CODE_STEP, code_steps.is_well_formed(graph, step_id)),
+            (NO_SANDBOX, sandbox_available),
+            (TOOL_UNTRUSTED, self._tool_trusted(tool)),
+            (STEP_UNTRUSTED, self.step_trust(graph["id"], step_id) is not None),
+        )
+        return next((why for why, met in demands if not met), None)
 
-    def run_check(self, graph: Json) -> list[Json]:
+    def run_check(self, graph: Json, sandbox_available: bool = True) -> list[Json]:
         """The code steps that may not run, in the order of the graph, each with why.
 
         Asked once before any step. Only the records count: a `trusted` in the graph's
         own data is not read, and a step changed since it was trusted is not refused.
+        `sandbox_available`: whether a sandbox can run code now, as the caller found.
 
-        Requirements: REQ-CODE-005 to REQ-CODE-008, REQ-CODE-015.
+        Requirements: REQ-CODE-005 to REQ-CODE-009, REQ-CODE-015.
         """
         refusals = (
-            (step_id, self._step_refusal(graph, step_id))
+            (step_id, self._step_refusal(graph, step_id, sandbox_available))
             for step_id in code_steps.code_step_ids(graph)
         )
         return [{"step": step, "reason": why} for step, why in refusals if why]
+
+    def run_code_step(self, graph: Json, step_id: str, inputs: Json) -> Any:
+        """The result of a code step: its code text run in the sandbox.
+
+        `inputs` are the step's inputs by name, the code text among them; the others
+        are the data of the code. Only the text stored in `graph` runs, the one the
+        fingerprint is of: when the run brought another, the step fails. The refusals
+        of `run_check` hold here too, for a runner that did not ask it.
+
+        Raises:
+            ToolboxError: If the step may not run, or the sandbox gave no result.
+
+        Requirements: REQ-CODE-011, REQ-CODE-012.
+        """
+        self._known_step(graph, step_id)
+        sandbox = self.sandbox
+        available = sandbox is not None and sandbox.available
+        why = self._step_refusal(graph, step_id, available)
+        if sandbox is None or why:
+            raise ToolboxError(
+                why or NO_SANDBOX, f"{step_id} does not run.", detail=step_id
+            )
+        self._runnable(code_steps.tool_id(graph, step_id), as_baseline=False)
+        name, text = code_steps.code_input(graph, step_id)
+        data = {key: value for key, value in inputs.items() if key != name}
+        if not isinstance(text, str) or inputs.get(name) != text:
+            raise ToolboxError(
+                "code_text_differs",
+                f"The code text of {step_id} is not the one stored in the graph.",
+                detail=step_id,
+            )
+        ran = sandbox.run(text, data)
+        if ran.status != "ok":
+            message = (ran.error or {}).get("message", "")
+            raise ToolboxError(
+                "code_failed", f"{step_id}: {ran.status}: {message}", detail=step_id
+            )
+        return ran.result
 
     @staticmethod
     def _value_refusal(value: str, evidence: Any) -> ToolboxError | None:
@@ -645,7 +729,8 @@ class Toolbox:
             fields["baseline_allowed"] = True
         self.library.set_meta(tid, account, **fields)
 
-    def _code_namespace(self, tid: str, as_baseline: bool) -> Json:
+    def _runnable(self, tid: str, as_baseline: bool) -> Json:
+        """The entry of a transform that may run, or the refusal as ToolboxError."""
         entry, meta = self._latest(tid), self.library.get_meta(tid)
         retired = entry["lifecycle"] == "retired"
         if retired and not as_baseline:
@@ -662,6 +747,10 @@ class Toolbox:
                 "trusted_code_off",
                 f"{tid} is trusted, and this agent runs no trusted code.",
             )
+        return entry
+
+    def _code_namespace(self, tid: str, as_baseline: bool) -> Json:
+        entry = self._runnable(tid, as_baseline)
         namespace: Json = {
             "common_operations": common_operations,
             "__builtins__": vars(builtins),
@@ -724,13 +813,30 @@ class Toolbox:
                 }
                 self._seed(tid, doc)
 
-    def _seed(self, tid: str, doc: Json) -> None:
-        """Save a shipped entry as trusted and tested; the evidence says why (D-226)."""
+    def seed_code_tool(self) -> None:
+        """The code tool as a shipped entry that the owner has to trust once.
+
+        An entry that exists stays, so the owner's trust stays.
+
+        Requirements: REQ-CODE-010, D-729, D-740.
+        """
+        if CODE_TOOL not in self.library.list_ids("transforms"):
+            doc: Json = {
+                "id": CODE_TOOL,
+                "version": 1,
+                "inputs": {},
+                "outputs": {},
+                "code": REFUSED.format(why=CODE_TOOL_WHY),
+            }
+            self._seed(CODE_TOOL, doc, trust="untrusted")
+
+    def _seed(self, tid: str, doc: Json, trust: str = "trusted") -> None:
+        """Save a shipped entry as tested; the evidence says why (D-226)."""
         self.library.save("transforms", tid, doc, self.shipped_author)
         self.library.set_meta(
             tid,
             self.shipped_author,
-            trust="trusted",
+            trust=trust,
             shipped=True,
             lifecycle="tested",
             evidence=self.shipped_evidence,

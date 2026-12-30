@@ -81,8 +81,12 @@ CODE_TOOL: Final = "code.python"
 SETTINGS_ROLE: Final = "settings"  # the connections that bring the settings (D-740)
 # why a code step may not run, in the order they are asked (REQ-CODE-006 to 008)
 MALFORMED_CODE_STEP: Final = "malformed_code_step"
+NO_SANDBOX: Final = "no_sandbox"  # REQ-CODE-009
 TOOL_UNTRUSTED: Final = "tool_untrusted"
 STEP_UNTRUSTED: Final = "step_untrusted"
+# the entry of the code tool holds no code of its own: the text is the step's and runs
+# in the sandbox only (REQ-CODE-010, 011)
+CODE_TOOL_WHY: Final = "code.python runs only as a code step, in the sandbox."
 
 # Toolbox(): the options that may be given by position, in their order
 TOOLBOX_POSITIONAL: Final = ("trusted_code",)

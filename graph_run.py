@@ -7,8 +7,11 @@
 Also G-V2.CONVERT T-CV-03a. REQ-RUN-016 to 019 (order, refusals, failure) and
 REQ-RUN-030 to 035 (Stage: three-argument call, per-output writes, wiring checks, start
 values, order edge). The tests in tests/acceptance/test_graph_run.py fix this interface:
-- GraphRunner(trust): `trust(node_id)` -> "trusted" or "untrusted" (stand-in for the
-  toolbox of G-V2.TOOLBOX).
+- GraphRunner(trust, code_check=None): `trust(node_id)` -> "trusted" or "untrusted"
+  (stand-in for the toolbox of G-V2.TOOLBOX); `code_check(graph)` -> the code steps that
+  may not run, [{"step", "reason"}] in graph order (Toolbox.run_check, D-739). It is
+  asked after the run check and before the trust check: any refusal ends the run as
+  "refused", named = those steps, named_status = the reason of the first.
 - run(graph, nodes, inputs) -> RunResult(status, named, named_status, values): `nodes`
   maps a transform or master node ID to a function of {input data node ID: value} that
   returns the value it writes; `inputs` maps data node IDs to their starting values.
@@ -198,9 +201,24 @@ def _call_node(
 class GraphRunner:
     """Runs a stored workflow graph with functions for its steps."""
 
-    def __init__(self, trust: Callable[[str], str]) -> None:
-        """Set the trust check: `trust(node_id)` gives "trusted" or another status."""
-        self.trust = trust
+    def __init__(
+        self,
+        trust: Callable[[str], str],
+        code_check: Callable[[Any], list[Json]] | None = None,
+    ) -> None:
+        """Set the trust check: `trust(node_id)` gives "trusted" or another status.
+
+        `code_check(graph)` gives the refused code steps; None asks for none.
+        """
+        self.trust, self.code_check = trust, code_check
+
+    def _code_refusal(self, graph: Any, shown: dict[str, Any]) -> RunResult | None:
+        """The refusal of the code steps, or None (REQ-CODE-006 to 009)."""
+        refused = self.code_check(graph) if self.code_check else []
+        if not refused:
+            return None
+        named = [item["step"] for item in refused]
+        return RunResult("refused", named, refused[0]["reason"], shown)
 
     def _untrusted(self, kinds: Mapping[str, Any]) -> dict[str, str]:
         """The status of every transform and master node that is not trusted.
@@ -247,7 +265,10 @@ class GraphRunner:
             named = [part for item in check["broken"] for part in item["parts"]]
             return RunResult("refused", named, None, shown)
         order = order_of(graph)
-        refused = self._refusal(loaded, kinds, order, nodes, shown)
+        # the code steps first: their reasons say more than the "untrusted" of a tool
+        refused = self._code_refusal(graph, shown) or self._refusal(
+            loaded, kinds, order, nodes, shown
+        )
         if refused:
             return refused
         defaults = {

@@ -20,6 +20,7 @@ from contextlib import AbstractContextManager
 from typing import Any, NamedTuple, TypedDict, Unpack
 
 from . import checks, common_operations, control_flow, pipeline_graph
+from .constants import CODE_TOOL
 from .converted_run_constants import (
     CONVERT_POSITIONAL,
     DEFAULT_BUDGET_SECONDS,
@@ -422,7 +423,8 @@ def stages_from_toolbox(
     `nodes` = {node id: Stage(function)} for each transform or master node, built from
     the toolbox entry named by its `toolbox_id`; `trust(node id)` = the trust of that
     entry. The entry is looked up when the node runs, so a trust change between two
-    runs counts.
+    runs counts. A step of the code tool runs its own code text in the sandbox of the
+    toolbox (REQ-CODE-011).
     """
     entries: dict[str, str] = {
         n["id"]: n["data"]["toolbox_id"]
@@ -443,7 +445,18 @@ def stages_from_toolbox(
 
         return Stage(call)
 
+    def code_stage(node_id: str) -> Stage:
+        return Stage(
+            lambda inputs, _outputs, _node: toolbox.run_code_step(
+                graph, node_id, inputs
+            )
+        )
+
     def trust(node_id: str) -> str:
         return toolbox.look_up(entries[node_id])["trust"]
 
-    return {node_id: stage_of(tid) for node_id, tid in entries.items()}, trust
+    stages = {
+        node_id: code_stage(node_id) if tid == CODE_TOOL else stage_of(tid)
+        for node_id, tid in entries.items()
+    }
+    return stages, trust
