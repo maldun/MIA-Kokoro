@@ -12,6 +12,8 @@ values, order edge). The tests in tests/acceptance/test_graph_run.py fix this in
   may not run, [{"step", "reason"}] in graph order (Toolbox.run_check, D-739). It is
   asked after the run check and before the trust check: any refusal ends the run as
   "refused", named = those steps, named_status = the reason of the first.
+  RunResult.code_steps is what the check says each code step ran with (REQ-CODE-016),
+  None for a refused run and for a run without code steps.
 - run(graph, nodes, inputs) -> RunResult(status, named, named_status, values): `nodes`
   maps a transform or master node ID to a function of {input data node ID: value} that
   returns the value it writes; `inputs` maps data node IDs to their starting values.
@@ -20,7 +22,8 @@ values, order edge). The tests in tests/acceptance/test_graph_run.py fix this in
   v4 (graph_rule_set.run_check): when it refuses, the run is "refused" before any node
   ran and before the trust check, named = the parts of every item in the check's order,
   repeats kept, named_status = None (REQ-RUN-036 to 038, G-V4.GRAPHAPI.RULES T-03);
-  `values` maps each data node ID to its value after the run.
+  `values` maps each data node ID to its value after the run; `why` is the text of the
+  error of a failed node.
 - A function wrapped as Stage(function, prepare=None) is called as
   function(inputs, outputs, node) (A-124): inputs and outputs map the name (edge field
   `as`, else the data node ID) to the value of the data node, node is the settings
@@ -45,12 +48,17 @@ Connection = tuple[Any, Any, Json]
 
 
 class RunResult(NamedTuple):
-    """The end of a run: its status, the nodes it names, their status, the values."""
+    """The end of a run: its status, the nodes it names, their status, the values.
+
+    `code_steps`: what each code step ran with; `why`: the error text of a failed node.
+    """
 
     status: str
     named: list[Any]
     named_status: Any
     values: dict[str, Any]
+    code_steps: list[Json] | None = None
+    why: str | None = None
 
 
 class Stage:
@@ -212,9 +220,9 @@ class GraphRunner:
         """
         self.trust, self.code_check = trust, code_check
 
-    def _code_refusal(self, graph: Any, shown: dict[str, Any]) -> RunResult | None:
+    @staticmethod
+    def _code_refusal(refused: list[Json], shown: dict[str, Any]) -> RunResult | None:
         """The refusal of the code steps, or None (REQ-CODE-006 to 009)."""
-        refused = self.code_check(graph) if self.code_check else []
         if not refused:
             return None
         named = [item["step"] for item in refused]
@@ -266,7 +274,10 @@ class GraphRunner:
             return RunResult("refused", named, None, shown)
         order = order_of(graph)
         # the code steps first: their reasons say more than the "untrusted" of a tool
-        refused = self._code_refusal(graph, shown) or self._refusal(
+        checked = self.code_check(graph) if self.code_check else []
+        # what each code step runs with, beside the refusals (Toolbox.run_check)
+        ran: list[Json] | None = getattr(checked, "ran", None)
+        refused = self._code_refusal(checked, shown) or self._refusal(
             loaded, kinds, order, nodes, shown
         )
         if refused:
@@ -283,7 +294,8 @@ class GraphRunner:
         for node_id in (i for i in order if kinds[i] != "data"):
             try:
                 written = _call_node(nodes[node_id], loaded, node_id, values, defaults)
-            except Exception:
-                return RunResult("failed", [node_id], None, _data_values(kinds, values))
+            except Exception as error:
+                shown = _data_values(kinds, values)
+                return RunResult("failed", [node_id], None, shown, ran, str(error))
             values.update(written)
-        return RunResult("done", [], None, _data_values(kinds, values))
+        return RunResult("done", [], None, _data_values(kinds, values), ran)

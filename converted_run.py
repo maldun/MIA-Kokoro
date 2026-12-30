@@ -19,11 +19,13 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from typing import Any, NamedTuple, TypedDict, Unpack
 
-from . import checks, common_operations, control_flow, pipeline_graph
+from . import checks, code_steps, common_operations, control_flow, pipeline_graph
+from .code_steps import CodeCheck
 from .constants import CODE_TOOL
 from .converted_run_constants import (
     CONVERT_POSITIONAL,
     DEFAULT_BUDGET_SECONDS,
+    MAX_WHY_CHARS,
     RUN_ID_HEX_CHARS,
 )
 from .graph_run import GraphRunner, RunResult, Stage
@@ -46,8 +48,9 @@ class ConvertedRun:
     """What run_converted returns.
 
     `status` of the runner, `answer` (the value of the conversion's result node),
-    `values` (all data nodes), `named` (the refused nodes); `error` and `events` have
-    the shape of the old run result (no run events yet on this path).
+    `values` (all data nodes), `named` (the refused nodes), `code_steps` (what each
+    code step ran with, REQ-CODE-016); `error` and `events` have the shape of the old
+    run result (no run events yet on this path).
     """
 
     def __init__(
@@ -60,14 +63,33 @@ class ConvertedRun:
         """Take the result of the graph runner and what the run collected."""
         self.status, self.answer = result.status, answer
         self.values, self.named = result.values, getattr(result, "named", None)
+        self.code_steps: list[Json] | None = getattr(result, "code_steps", None)
         self.error: str | None = None
         if result.status != "done":
             self.error = f"the graph run ended with {result.status} {self.named or ''}"
+            self.error += _code_reason(result)
         self.events: list[Json] = list(events or [])
         # a budget end is no failure (T-CV-06a): the status of the old runner, the
         # key as the reason
         if result.status == "failed" and budget_end:
             self.status, self.error = "budget", f"budget: {budget_end}"
+
+
+def _code_reason(result: RunResult) -> str:
+    """Why a run was refused or failed at a code step: the end of its error text.
+
+    What the sandbox said can come from the code itself, so it is cut. "" for any other
+    failure.
+
+    Requirements: REQ-CODE-007, REQ-CODE-012.
+    """
+    reason = getattr(result, "named_status", None)
+    if result.status == "refused" and reason:
+        return f": {reason}"
+    steps: list[Json] = getattr(result, "code_steps", None) or []
+    if any(item["step"] in result.named for item in steps) and result.why:
+        return f": {result.why[:MAX_WHY_CHARS]}"
+    return ""
 
 
 class ConvertOptions(TypedDict, total=False):
@@ -82,6 +104,9 @@ class ConvertOptions(TypedDict, total=False):
     False (the agent's setting, REQ-KOK-045) refuses every trusted transform.
     `functions` are those the run has besides the core's common ones: the app-built
     ones and those of the agent, so that a graph calls what the old runner calls.
+    `code_toolbox` is the Toolbox with the owner's trust in the code tool and in the
+    code steps of `graph`, and with the sandbox they run in; without one every code
+    step is refused (REQ-CODE-006).
     """
 
     model: Any
@@ -99,6 +124,7 @@ class ConvertOptions(TypedDict, total=False):
     run_id: str | None
     graph: Json | None
     trusted_code: bool
+    code_toolbox: Toolbox | None
 
 
 class _Prepared(NamedTuple):
@@ -298,10 +324,12 @@ def _run_graph(prepared: _Prepared, inputs: Any, chosen: ConvertOptions) -> RunR
             should_stop=chosen.get("should_stop"),
         )
         common_operations.register_control(_node_call(box, nodes, setting), limits)
-        stages, trust = stages_from_toolbox(graph, box)
+        # the box of the run is empty of the owner's trust: it refuses a code step
+        code_box = chosen.get("code_toolbox") or box
+        stages, trust = stages_from_toolbox(graph, box, code_box)
         values: Json = inputs or {}
         given = {"input." + field: value for field, value in values.items()}
-        return GraphRunner(trust).run(graph, stages, given)
+        return GraphRunner(trust, code_step_check(code_box)).run(graph, stages, given)
 
 
 def _node_call(
@@ -415,8 +443,44 @@ def _fits_skill(check: Json, skill_path: str, library: Library) -> bool:
         return False
 
 
+def code_toolbox(tables: Storage, sandbox: Any, trusted_code: bool) -> Toolbox:
+    """The toolbox of the code steps of the graphs stored on `tables`.
+
+    The owner's trust is kept beside the graphs, so it is read there. Nobody is owner
+    here: a run reads trust and never gives it.
+
+    Requirements: REQ-CODE-006, REQ-CODE-013, D-746.
+    """
+    return Toolbox(
+        WorkflowLibrary(tables),
+        lambda account: False,
+        _NoEvents(),
+        trusted_code=trusted_code,
+        sandbox=sandbox,
+    )
+
+
+def code_step_check(toolbox: Toolbox) -> Callable[[Json], CodeCheck]:
+    """The `code_check` of GraphRunner on a toolbox and its sandbox.
+
+    The sandbox is asked only for a graph with a code step: the first question starts
+    a trial run in it.
+
+    Requirements: REQ-CODE-006 to REQ-CODE-009.
+    """
+
+    def check(graph: Json) -> CodeCheck:
+        if not code_steps.code_step_ids(graph):
+            return CodeCheck()
+        sandbox = toolbox.sandbox
+        available = sandbox is not None and sandbox.available
+        return toolbox.run_check(graph, sandbox_available=available)
+
+    return check
+
+
 def stages_from_toolbox(
-    graph: Json, toolbox: Toolbox
+    graph: Json, toolbox: Toolbox, code_toolbox: Toolbox | None = None
 ) -> tuple[dict[str, Stage], Callable[[str], str]]:
     """(nodes, trust) for GraphRunner.run (A-125 Q4, D-253).
 
@@ -424,8 +488,10 @@ def stages_from_toolbox(
     the toolbox entry named by its `toolbox_id`; `trust(node id)` = the trust of that
     entry. The entry is looked up when the node runs, so a trust change between two
     runs counts. A step of the code tool runs its own code text in the sandbox of the
-    toolbox (REQ-CODE-011).
+    toolbox (REQ-CODE-011); `code_toolbox` is the one of these steps when it is not
+    `toolbox`.
     """
+    code_box = code_toolbox or toolbox
     entries: dict[str, str] = {
         n["id"]: n["data"]["toolbox_id"]
         for n in graph["nodes"]
@@ -447,13 +513,15 @@ def stages_from_toolbox(
 
     def code_stage(node_id: str) -> Stage:
         return Stage(
-            lambda inputs, _outputs, settings: toolbox.run_code_step(
+            lambda inputs, _outputs, settings: code_box.run_code_step(
                 graph, node_id, inputs, settings
             )
         )
 
     def trust(node_id: str) -> str:
-        return toolbox.look_up(entries[node_id])["trust"]
+        tid = entries[node_id]
+        box = code_box if tid == CODE_TOOL else toolbox
+        return box.look_up(tid)["trust"]
 
     stages = {
         node_id: code_stage(node_id) if tid == CODE_TOOL else stage_of(tid)

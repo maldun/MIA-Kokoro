@@ -14,7 +14,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from mia_kokoro.converted_run import stages_from_toolbox                            # noqa: E402
+from mia_kokoro.converted_run import code_step_check, stages_from_toolbox           # noqa: E402
 from mia_kokoro.graph_run import GraphRunner                                        # noqa: E402
 from mia_kokoro.sandbox import BubblewrapSandbox, SandboxResult                     # noqa: E402
 from mia_kokoro.storage import Storage                                              # noqa: E402
@@ -198,6 +198,47 @@ class CodeTool(unittest.TestCase):
         self.toolbox.set_trust(TOOL, "trusted", "anna")
         result = self.run_graph(value)
         self.assertEqual((result.status, result.named, result.named_status), ("refused", ["C2", "C"], "step_untrusted"))
+
+    def test_the_result_names_what_each_code_step_ran_with(self):
+        """REQ-CODE-016: Example: C trusted, then its text edited: code_steps has the current fingerprint and the mark true; trusted again: false."""
+        self.trust()
+        edited = graph("result = 1")
+        for value, changed in ((graph(), False), (edited, True)):
+            result = self.run_graph(value)
+            self.assertEqual(result.code_steps, [{"step": "C", "fingerprint": Toolbox.fingerprint(value, "C"), "changed_since_trusted": changed}])
+        self.toolbox.trust_step(edited, "C", "anna")
+        self.assertFalse(self.run_graph(edited).code_steps[0]["changed_since_trusted"])
+
+    def test_a_failed_run_names_the_code_steps_and_a_refused_one_none(self):
+        """REQ-CODE-016: Example: the sandbox stops C: failed, code_steps names C; the trust taken back: refused, code_steps None; no check asked: None."""
+        self.trust()
+        self.fake.result = SandboxResult("timeout", error={"message": "too slow"})
+        failed = self.run_graph()
+        self.assertEqual((failed.status, [s["step"] for s in failed.code_steps]), ("failed", ["C"]))
+        self.assertIsNone(self.run_graph(check=False).code_steps)
+        self.toolbox.untrust_step(graph(), "C", "anna")
+        refused = self.run_graph()
+        self.assertEqual((refused.status, refused.code_steps), ("refused", None))
+
+    def test_a_failed_step_keeps_the_text_of_its_error(self):
+        """REQ-CODE-012 (F-7): Example: the sandbox stops C: `why` has the status and the message; a run that is done has none."""
+        self.trust()
+        self.assertIsNone(self.run_graph().why)
+        self.fake.result = SandboxResult("timeout", error={"message": "too slow"})
+        self.assertIn("timeout: too slow", self.run_graph().why)
+
+    def test_the_check_of_a_graph_without_code_steps_asks_no_sandbox(self):
+        """REQ-CODE-009: probing a sandbox is slow. Example: a graph of data steps only: [] and `available` was not read; with C it was."""
+        asked = []
+
+        class Asked(FakeSandbox):
+            available = property(lambda self: asked.append(1) or True, lambda self, value: None)
+
+        toolbox = self.make(sandbox=Asked())
+        self.assertEqual(code_step_check(toolbox)({"id": "g", "nodes": [], "edges": []}), [])
+        self.assertEqual(asked, [])
+        self.assertEqual(code_step_check(toolbox)(graph()), [{"step": "C", "reason": "tool_untrusted"}])
+        self.assertEqual(asked, [1])
 
     def test_the_real_sandbox_answers_the_doubling_step_as_the_fake_does(self):
         """TR-CODE-002: Example: x = 21: 42 from the host's sandbox; skipped where there is none."""

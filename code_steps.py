@@ -16,6 +16,7 @@ from .constants import CODE_ROLE, CODE_TOOL, SETTINGS_INPUT, SETTINGS_ROLE
 from .json_types import Json
 
 __all__ = [
+    "CodeCheck",
     "code_data",
     "code_input",
     "code_step_ids",
@@ -24,6 +25,19 @@ __all__ = [
     "is_well_formed",
     "tool_id",
 ]
+
+
+class CodeCheck(list[Json]):
+    """The code steps that may not run, each {"step", "reason"}: a plain list.
+
+    `ran` says for the run record what each code step runs with, {"step",
+    "fingerprint", "changed_since_trusted"}; None when a step is refused or the graph
+    has no code step.
+
+    Requirements: REQ-CODE-006, REQ-CODE-016.
+    """
+
+    ran: list[Json] | None = None
 
 
 def _data(item: Json) -> Json:

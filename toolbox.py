@@ -71,6 +71,7 @@ from typing import Any, Protocol, TypedDict, Unpack
 import jsonschema
 
 from . import code_steps, common_operations
+from .code_steps import CodeCheck
 from .constants import (
     CODE_TOOL,
     CODE_TOOL_WHY,
@@ -616,20 +617,34 @@ class Toolbox:
         )
         return next((why for why, met in demands if not met), None)
 
-    def run_check(self, graph: Json, sandbox_available: bool = True) -> list[Json]:
+    def run_check(self, graph: Json, sandbox_available: bool = True) -> CodeCheck:
         """The code steps that may not run, in the order of the graph, each with why.
 
         Asked once before any step. Only the records count: a `trusted` in the graph's
         own data is not read, and a step changed since it was trusted is not refused.
         `sandbox_available`: whether a sandbox can run code now, as the caller found.
+        When none is refused, `ran` of the answer says what each runs with.
 
-        Requirements: REQ-CODE-005 to REQ-CODE-009, REQ-CODE-015.
+        Requirements: REQ-CODE-005 to REQ-CODE-009, REQ-CODE-015, REQ-CODE-016.
         """
+        steps = code_steps.code_step_ids(graph)
         refusals = (
             (step_id, self._step_refusal(graph, step_id, sandbox_available))
-            for step_id in code_steps.code_step_ids(graph)
+            for step_id in steps
         )
-        return [{"step": step, "reason": why} for step, why in refusals if why]
+        check = CodeCheck(
+            {"step": step, "reason": why} for step, why in refusals if why
+        )
+        if steps and not check:
+            check.ran = [
+                {
+                    "step": step_id,
+                    "fingerprint": code_steps.fingerprint(graph, step_id),
+                    "changed_since_trusted": self.changed_since_trusted(graph, step_id),
+                }
+                for step_id in steps
+            ]
+        return check
 
     def run_code_step(
         self, graph: Json, step_id: str, inputs: Json, settings: Any

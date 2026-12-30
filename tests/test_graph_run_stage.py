@@ -104,9 +104,11 @@ class Refusals(unittest.TestCase):
         result = run([edge("A", "B")], {}, trust=lambda node_id: asked.append(node_id) or "untrusted")
         self.assertEqual((result.status, result.named_status, asked), ("refused", None, []))
 
-    def test_the_result_is_a_named_tuple_of_four(self):
+    def test_the_result_is_a_named_tuple_of_four_and_two_that_may_be_left_out(self):
+        """Example: a plain run: code_steps and why are None (REQ-CODE-016, D-739)."""
         result = run([edge("A", "T"), edge("T", "B")], {"T": lambda inputs: 1})
-        self.assertEqual(result._fields, ("status", "named", "named_status", "values"))
+        self.assertEqual(result._fields, ("status", "named", "named_status", "values", "code_steps", "why"))
+        self.assertEqual(result[4:], (None, None))
 
 
 if __name__ == "__main__":

@@ -54,6 +54,7 @@ from .pipeline import (
 from .run_log import Run, RunLog
 from .skill_store import SkillStore
 from .storage import StorageError
+from .toolbox import Toolbox
 
 log = logging.getLogger("core")
 
@@ -528,23 +529,35 @@ class Core:
         chosen: Json,
     ) -> converted_run.ConvertedRun:
         stored: Stored | None = chosen.get("stored")
-        return converted_run.run_converted(
-            task,
-            inputs,
-            model=self.runner.model,
-            tools=tools,
-            skills_dir=self.skills.folder,
-            library_dir=self.library.shipped_dir,
-            sandbox=self.sandbox,
-            broker_factory=self.runner.broker_factory,
-            tool_calls=self.runner.tool_calls,
-            door_tools=self.runner.door_tools,
-            trusted_code=self.trusted_code,
-            should_stop=chosen.get("should_stop"),
-            run_id=run_id,
-            graph=stored[2] if stored else None,
-            functions=self.own_functions(chosen.get("functions")),
-        )
+        options: converted_run.ConvertOptions = {
+            "model": self.runner.model,
+            "tools": tools,
+            "skills_dir": self.skills.folder,
+            "library_dir": self.library.shipped_dir,
+            "sandbox": self.sandbox,
+            "broker_factory": self.runner.broker_factory,
+            "tool_calls": self.runner.tool_calls,
+            "door_tools": self.runner.door_tools,
+            "trusted_code": self.trusted_code,
+            "should_stop": chosen.get("should_stop"),
+            "run_id": run_id,
+            "graph": stored[2] if stored else None,
+            "functions": self.own_functions(chosen.get("functions")),
+        }
+        if stored:
+            options["code_toolbox"] = self._code_toolbox()
+        return converted_run.run_converted(task, inputs, **options)
+
+    def _code_toolbox(self) -> Toolbox | None:
+        """The toolbox of the code steps of a stored graph, on the graphs' storage.
+
+        None (every code step is refused) for a graph store that is not on the Storage
+        layer.
+        """
+        store = self.graph_store
+        if store is None or not getattr(store, "real", False):
+            return None
+        return converted_run.code_toolbox(store.tables, self.sandbox, self.trusted_code)
 
 
 def _asks_user(graph: Json) -> bool:
@@ -590,6 +603,13 @@ def _result(
     record = begun.record
     seconds = time.monotonic() - begun.started
     status, error, missing = _outcome(ended, chosen.get("should_stop"))
+    if chosen.get("stored") and ended is not None:
+        if ended.status == "refused":
+            # no step ran, whatever should_stop says now (REQ-CODE-007)
+            status, error = "refused", ended.error
+        if ended.code_steps:
+            # beside `graph` and `graph_version` (REQ-CODE-016)
+            record.record.update(code_steps=ended.code_steps)
     answer = None if ended is None else ended.answer
     events: list[Json] = [] if ended is None else list(ended.events)
     on_event = chosen.get("on_event")

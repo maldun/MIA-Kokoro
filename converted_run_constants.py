@@ -28,3 +28,6 @@ CONVERT_POSITIONAL: Final = (
     "run_id",
     "graph",
 )
+
+# the longest reason of a code step in the error of a run (the text of the code)
+MAX_WHY_CHARS: Final = 500
