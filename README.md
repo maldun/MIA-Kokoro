@@ -665,7 +665,7 @@ print(answer.status_code, answer.get_json()["error"])
 
 ```output
 401
-{'owner': False, 'user': 'bob'}
+{'limits': {'label_chars': 50}, 'owner': False, 'user': 'bob'}
 403 not_owner
 ```
 
