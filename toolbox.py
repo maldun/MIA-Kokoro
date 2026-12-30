@@ -52,8 +52,8 @@ library of T-06 replaces the mock without a change here.
   as detail.
 - Toolbox(..., sandbox=None): where code steps run, an object with `available` and
   run(code, data) (D-741). seed_code_tool() puts the entry code.python, untrusted;
-  run_code_step(graph, step_id, inputs) -> the result of the step's code text in the
-  sandbox (REQ-CODE-010 to 012).
+  run_code_step(graph, step_id, inputs, settings) -> the result of the step's code
+  text in the sandbox (REQ-CODE-010 to 012).
 ToolboxError has `code` and `why` (a text for the person); `rule` and `detail` where the
 contract names them.
 - seed_shipped(nodes_dir): see the method (REQ-WFM-056); shipped entries hold thin code
@@ -631,13 +631,16 @@ class Toolbox:
         )
         return [{"step": step, "reason": why} for step, why in refusals if why]
 
-    def run_code_step(self, graph: Json, step_id: str, inputs: Json) -> Any:
+    def run_code_step(
+        self, graph: Json, step_id: str, inputs: Json, settings: Any
+    ) -> Any:
         """The result of a code step: its code text run in the sandbox.
 
         `inputs` are the step's inputs by name, the code text among them; the others
-        are the data of the code. Only the text stored in `graph` runs, the one the
-        fingerprint is of: when the run brought another, the step fails. The refusals
-        of `run_check` hold here too, for a runner that did not ask it.
+        are the data of the code, with `settings` under that name when the step has a
+        settings connection. Only the text and the settings stored in `graph` run, the
+        ones the fingerprint is of: when the run brought others, the step fails. The
+        refusals of `run_check` hold here too, for a runner that did not ask it.
 
         Raises:
             ToolboxError: If the step may not run, or the sandbox gave no result.
@@ -653,15 +656,15 @@ class Toolbox:
                 why or NO_SANDBOX, f"{step_id} does not run.", detail=step_id
             )
         self._runnable(code_steps.tool_id(graph, step_id), as_baseline=False)
-        name, text = code_steps.code_input(graph, step_id)
-        data = {key: value for key, value in inputs.items() if key != name}
-        if not isinstance(text, str) or inputs.get(name) != text:
+        data = code_steps.code_data(graph, step_id, inputs, settings)
+        if data is None:
             raise ToolboxError(
-                "code_text_differs",
-                f"The code text of {step_id} is not the one stored in the graph.",
+                "not_as_stored",
+                f"The code text or the settings of {step_id} are not those stored in"
+                " the graph, or an input is named settings beside its settings.",
                 detail=step_id,
             )
-        ran = sandbox.run(text, data)
+        ran = sandbox.run(code_steps.code_input(graph, step_id)[1], data)
         if ran.status != "ok":
             message = (ran.error or {}).get("message", "")
             raise ToolboxError(

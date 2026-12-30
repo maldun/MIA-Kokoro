@@ -447,8 +447,8 @@ def stages_from_toolbox(
 
     def code_stage(node_id: str) -> Stage:
         return Stage(
-            lambda inputs, _outputs, _node: toolbox.run_code_step(
-                graph, node_id, inputs
+            lambda inputs, _outputs, settings: toolbox.run_code_step(
+                graph, node_id, inputs, settings
             )
         )
 

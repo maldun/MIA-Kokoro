@@ -12,10 +12,11 @@ import hashlib
 import json
 from typing import Any
 
-from .constants import CODE_ROLE, CODE_TOOL, SETTINGS_ROLE
+from .constants import CODE_ROLE, CODE_TOOL, SETTINGS_INPUT, SETTINGS_ROLE
 from .json_types import Json
 
 __all__ = [
+    "code_data",
     "code_input",
     "code_step_ids",
     "fingerprint",
@@ -41,6 +42,10 @@ def _values(graph: Json, step_id: str, role: str) -> list[Any]:
         for edge in graph["edges"]
         if edge["to"] == step_id and _role(edge) == role
     ]
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
 
 
 def _names(edges: list[Json]) -> list[str]:
@@ -102,6 +107,30 @@ def code_input(graph: Json, step_id: str) -> tuple[str, Any]:
     return name, _values(graph, step_id, CODE_ROLE)[0]
 
 
+def code_data(graph: Json, step_id: str, inputs: Json, settings: Any) -> Json | None:
+    """The data of the code: its inputs by name, and its settings when it has any.
+
+    None when the run brought something else than the graph has stored for the code
+    text or the settings, the content the fingerprint is of, or when an input has the
+    name of the settings.
+
+    Requirements: REQ-CODE-003, REQ-CODE-011, D-745.
+    """
+    name, text = code_input(graph, step_id)
+    data = {key: value for key, value in inputs.items() if key != name}
+    if not isinstance(text, str) or inputs.get(name) != text:
+        return None
+    stored = _values(graph, step_id, SETTINGS_ROLE)
+    if not stored:
+        return data
+    # the runner hands over {} for settings without a value; as JSON, as the
+    # fingerprint compares them: true is not 1
+    expected: Any = {} if stored[0] is None else stored[0]
+    if SETTINGS_INPUT in data or _json(settings) != _json(expected):
+        return None
+    return {**data, SETTINGS_INPUT: settings}
+
+
 def fingerprint(graph: Json, step_id: str) -> str:
     """The SHA-256 of what decides what a code step runs, as 64 hex digits.
 
@@ -112,10 +141,7 @@ def fingerprint(graph: Json, step_id: str) -> str:
     Requirements: REQ-CODE-003, D-728, D-740.
     """
     code_texts = _values(graph, step_id, CODE_ROLE)
-    settings = sorted(
-        json.dumps(value, sort_keys=True)
-        for value in _values(graph, step_id, SETTINGS_ROLE)
-    )
+    settings = sorted(_json(value) for value in _values(graph, step_id, SETTINGS_ROLE))
     inputs = [
         edge
         for edge in graph["edges"]

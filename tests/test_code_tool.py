@@ -100,11 +100,38 @@ class CodeTool(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
 
     def test_the_sandbox_gets_the_text_and_the_named_inputs_with_its_own_limits(self):
-        """REQ-CODE-011, 012: Example: IN = 21 named x: one call with the text and {"x": 21}, no option; no code text and no settings in the data."""
+        """REQ-CODE-011, 012: Example: IN = 21 named x: one call with the text, {"x": 21} and the settings {"a": 1}, no option; no code text in the data."""
         self.trust()
         result = self.run_graph()
         self.assertEqual((result.status, result.values["OUT"]), ("done", 42))
-        self.assertEqual(self.fake.calls, [(DOUBLE, {"x": 21}, {})])
+        self.assertEqual(self.fake.calls, [(DOUBLE, {"x": 21, "settings": {"a": 1}}, {})])
+
+    def test_a_step_without_settings_gets_only_its_inputs(self):
+        """REQ-CODE-011: Example: no settings connection: the data are {"x": 21}; an input named settings is then an ordinary input."""
+        value = graph()
+        del value["edges"][2]
+        self.trust(value)
+        self.assertEqual(self.run_graph(value).status, "done")
+        value["edges"][0]["data"]["as"] = "settings"
+        self.assertEqual(self.run_graph(value).status, "done")
+        self.assertEqual([call[1] for call in self.fake.calls], [{"x": 21}, {"settings": 21}])
+
+    def test_settings_that_are_not_the_stored_ones_do_not_run(self):
+        """REQ-CODE-003, 011: the fingerprint is that of the stored settings. Example: the run brings {"a": 2}, or true for 1: failed naming C, no call; {"a": 1} runs."""
+        self.trust()
+        for other in ({"a": 2}, {"a": True}, {}, "a"):
+            with self.subTest(settings=other):
+                result = self.run_graph(SET=other)
+                self.assertEqual((result.status, result.named, self.fake.calls), ("failed", ["C"], []))
+        self.assertEqual(self.run_graph(SET={"a": 1}).status, "done")
+
+    def test_an_input_named_settings_beside_settings_does_not_run(self):
+        """REQ-CODE-011: neither may hide the other. Example: IN is named settings and C has settings: failed naming C, no call."""
+        value = graph()
+        value["edges"][0]["data"]["as"] = "settings"
+        self.trust(value)
+        result = self.run_graph(value)
+        self.assertEqual((result.status, result.named, self.fake.calls), ("failed", ["C"], []))
 
     def test_any_result_but_ok_fails_the_step(self):
         """REQ-CODE-012: Example: error, timeout, crashed, rejected, unavailable: failed naming C, and OUT gets no value."""
@@ -137,15 +164,15 @@ class CodeTool(unittest.TestCase):
         self.toolbox.set_trust(TOOL, "trusted", "anna")
         result = self.run_graph(check=False)
         self.assertEqual((result.status, result.named, self.fake.calls), ("failed", ["C"], []))
-        self.assertEqual(self.refusal(self.toolbox.run_code_step, graph(), "C", {"x": 1, "TEXT": DOUBLE}), "step_untrusted")
+        self.assertEqual(self.refusal(self.toolbox.run_code_step, graph(), "C", {"x": 1, "TEXT": DOUBLE}, {"a": 1}), "step_untrusted")
 
     def test_a_retired_tool_and_an_agent_without_trusted_code_run_nothing(self):
         """REQ-WFM-068, REQ-KOK-045: Example: trusted_code False: trusted_code_off; the entry retired: retired; no call."""
         self.trust()
         inputs = {"x": 1, "TEXT": DOUBLE}
-        self.assertEqual(self.refusal(self.make(sandbox=self.fake, trusted_code=False).run_code_step, graph(), "C", inputs), "trusted_code_off")
+        self.assertEqual(self.refusal(self.make(sandbox=self.fake, trusted_code=False).run_code_step, graph(), "C", inputs, {"a": 1}), "trusted_code_off")
         self.toolbox.set_lifecycle(TOOL, "retired", "anna")
-        self.assertEqual(self.refusal(self.toolbox.run_code_step, graph(), "C", inputs), "retired")
+        self.assertEqual(self.refusal(self.toolbox.run_code_step, graph(), "C", inputs, {"a": 1}), "retired")
         self.assertEqual(self.fake.calls, [])
 
     def test_without_a_sandbox_the_check_and_the_stage_refuse(self):
@@ -155,7 +182,7 @@ class CodeTool(unittest.TestCase):
         for toolbox in (self.toolbox, self.make()):
             result = self.run_graph(toolbox=toolbox)
             self.assertEqual((result.status, result.named, result.named_status), ("refused", ["C"], "no_sandbox"))
-            self.assertEqual(self.refusal(toolbox.run_code_step, graph(), "C", {"x": 1, "TEXT": DOUBLE}), "no_sandbox")
+            self.assertEqual(self.refusal(toolbox.run_code_step, graph(), "C", {"x": 1, "TEXT": DOUBLE}, {"a": 1}), "no_sandbox")
         bare = graph()
         del bare["edges"][1]
         self.assertEqual(self.toolbox.run_check(bare, sandbox_available=False), [{"step": "C", "reason": "malformed_code_step"}])

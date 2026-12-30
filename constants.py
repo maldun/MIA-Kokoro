@@ -79,6 +79,7 @@ CONTROL_CODE: Final = (
 CODE_ROLE: Final = "code"
 CODE_TOOL: Final = "code.python"
 SETTINGS_ROLE: Final = "settings"  # the connections that bring the settings (D-740)
+SETTINGS_INPUT: Final = "settings"  # the name the code reads its settings by (D-745)
 # why a code step may not run, in the order they are asked (REQ-CODE-006 to 008)
 MALFORMED_CODE_STEP: Final = "malformed_code_step"
 NO_SANDBOX: Final = "no_sandbox"  # REQ-CODE-009
