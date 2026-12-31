@@ -31,7 +31,7 @@ from .graph_edit_constants import (
 )
 from .json_types import Json, is_dict, is_list
 from .keywords import add_positional, check_keywords
-from .storage import Storage, StorageError
+from .storage import Storage, StorageError, refuse_unstorable
 
 __all__ = [
     "EDITOR_OPS",
@@ -422,6 +422,13 @@ def keep(
     entries = [{"n": n, **e} for n, e in enumerate(entries_of(), 1)]
     if content(graph) == content(stored["graph"]):
         return None
+    # before the version is kept: it would lose its record of changes without a word
+    try:
+        refuse_unstorable(entries, check_depth=False, check_size=False)
+    except StorageError as err:
+        raise RefusedError(
+            UNPROCESSABLE, "refused", rule=err.rule, detail=err.detail
+        ) from err
     result = graph_model.GraphModel(storage, author=author).save_graph(graph)
     version = result.version
     if not result.saved or version is None:  # a saved result has its version

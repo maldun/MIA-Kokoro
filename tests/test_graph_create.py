@@ -17,8 +17,9 @@ sys.path.insert(0, ROOT)
 
 from flask import Flask                                              # noqa: E402
 
-from mia_kokoro.graph_edit import Refused                            # noqa: E402
+from mia_kokoro.graph_edit import NotFound, Refused                  # noqa: E402
 from mia_kokoro.graph_service import GraphReader, GraphWriter        # noqa: E402
+from mia_kokoro.storage import Storage, StorageError                 # noqa: E402
 from mia_kokoro.storage_files import FileBackend                     # noqa: E402
 from mia_kokoro.web import graph_api_v2                              # noqa: E402
 
@@ -148,6 +149,105 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.post(web, {"id": "a" * 21, "kind": "context"}), (422, {"error": "invalid", "detail": "id"}))
         self.assertEqual(self.post(web, {"id": "a" * 20, "kind": "context"})[0], 200)
         self.assertEqual(self.post(self.client(), {"id": "b" * 64, "kind": "context"})[0], 200)
+
+
+class LaterWrites(unittest.TestCase):
+    """What a create, a save, a copy and a restore refuse, they refuse before the first write (MIA G-V4.CTXQUALITY, Verify S1b F-10 to F-12)."""
+
+    BROKEN = "x\ud800y"
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="writes-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        backend = FileBackend(self.root)
+        self.reader = GraphReader(backend)
+        self.writer = GraphWriter(backend, self.reader)
+        self.writer.create({"id": "c1", "kind": "context"}, "anna", 80)
+        self.save("c1", [self.step("a", "one")])
+
+    @staticmethod
+    def step(name, text):
+        return {"id": name, "data": {"type": "claim", "text": text, "source": "s"}}
+
+    CATEGORIES = [{"id": "claim", "name": "claim", "fields": [{"name": "text", "label": "t", "input": "text", "required": True}]}]
+
+    def save(self, graph_id, nodes, **more):
+        graph = {**self.reader.read_graph(graph_id)["graph"], "nodes": nodes, "categories": self.CATEGORIES}
+        return self.writer.save(graph_id, {"graph": graph, **more}, "anna")
+
+    def files(self):
+        found = {}
+        for folder, _, names in os.walk(self.root):
+            for name in names:
+                with open(os.path.join(folder, name), "rb") as handle:
+                    found[os.path.join(folder, name)] = handle.read()
+        return found
+
+    def assert_refused(self, call, detail):
+        """a 422 `refused` with rule schema, and not one file is different"""
+        before = self.files()
+        with self.assertRaises(Refused) as caught:
+            call()
+        self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.fields), (422, "refused", {"rule": "schema", "detail": detail}))
+        self.assertEqual(self.files(), before)
+
+    def test_a_text_no_backend_keeps_in_a_later_step_leaves_the_earlier_step_alone(self):
+        """F-11: Example: step a changed and step b with a NUL or a lone surrogate, in its text or its ID: refused, a's record keeps its version."""
+        for text, detail in (("n\x00", "a NUL character"), (self.BROKEN, "a lone surrogate")):
+            with self.subTest(detail=detail, where="text"):
+                self.assert_refused(lambda: self.save("c1", [self.step("a", "two"), self.step("b", text)]), detail)
+        with self.subTest(where="id"):
+            self.assert_refused(lambda: self.save("c1", [self.step("a", "two"), self.step(self.BROKEN, "b")]), "a lone surrogate")
+
+    def test_the_check_route_names_the_same_refusal(self):
+        """F-11: Example: the check of a working copy with a lone surrogate answers `refused` with what the save would say."""
+        graph = {**self.reader.read_graph("c1")["graph"], "nodes": [self.step(self.BROKEN, "b")]}
+        self.assertEqual(self.writer.check("c1", {"graph": graph}), {"rules": [], "refused": {"rule": "schema", "detail": "a lone surrogate"}})
+
+    def test_a_reason_no_backend_keeps_is_refused_and_no_version_is_made_without_its_record(self):
+        """F-11: Example: a restore, and a save with changes, whose reason is a lone surrogate or a NUL: refused, no new version."""
+        after = self.step("a", "two")["data"]
+        change = {"op": "change_step", "target": "a", "before": self.step("a", "one")["data"], "after": after}
+        for reason, detail in ((self.BROKEN, "a lone surrogate"), ("n\x00", "a NUL character")):
+            with self.subTest(detail=detail):
+                self.assert_refused(lambda: self.writer.restore("c1", {"version": 1, "reason": reason}, "anna"), detail)
+                self.assert_refused(lambda: self.save("c1", [{"id": "a", "data": after}], changes=[{**change, "reason": reason}]), detail)
+        # a reason every backend keeps is still written with its record
+        self.assertTrue(self.save("c1", [{"id": "a", "data": after}], changes=[{**change, "reason": "gr\u00fcn \U0001f600"}])["logged"])
+
+    def test_a_graph_or_step_of_an_id_no_backend_keeps_is_not_found(self):
+        """F-10: Example: copy-step to a graph with a lone surrogate in its ID, and reading it: not found, no encoding error."""
+        ask = {"step": "a", "name": "n", "target": self.BROKEN}
+        with self.assertRaises(NotFound):
+            self.writer.copy_step("c1", ask, "anna")
+        with self.assertRaises(NotFound):
+            self.reader.read_graph(self.BROKEN)
+
+    def test_an_id_too_long_for_a_file_name_is_refused_before_the_first_write(self):
+        """F-12: Example: in a graph of 80 colons a step of 7 letters is kept; one of 8 is refused and the step changed with it keeps its version."""
+        graph_id = ":" * 80
+        self.writer.create({"id": graph_id, "kind": "context"}, "anna", 80)
+        self.save(graph_id, [self.step("a" * 7, "one")])
+        self.assert_refused(lambda: self.save(graph_id, [self.step("a" * 7, "two"), self.step("b" * 8, "b")]), "an id too long")
+
+
+class StoreIds(unittest.TestCase):
+    def test_the_longest_id_is_the_longest_file_name(self):
+        """F-12: Example: an ID of 250 letters is stored (255 bytes with .json), 251 are refused; ":" counts three, a letter with an umlaut six."""
+        root = tempfile.mkdtemp(prefix="ids-")
+        self.addCleanup(shutil.rmtree, root, True)
+        store = Storage(FileBackend(root))
+        for kept, refused in (("a" * 250, "a" * 251), (":" * 83, ":" * 84), ("\u00fc" * 41, "\u00fc" * 42)):
+            with self.subTest(kept=kept[:1]):
+                record = {"graph": "g", "positions": {}}
+                self.assertEqual(store.put("arrangements", kept, record, "anna"), {"version": 1})
+                with self.assertRaises(StorageError) as caught:
+                    store.put("arrangements", refused, record, "anna")
+                self.assertEqual((caught.exception.code, caught.exception.rule, caught.exception.detail), ("invalid", "schema", "an id too long"))
+                for read in (store.get, store.history):
+                    with self.assertRaises(StorageError) as caught:
+                        read("arrangements", refused)
+                    self.assertEqual(caught.exception.code, "not_found")
 
 
 if __name__ == "__main__":
