@@ -44,11 +44,13 @@ from .storage_constants import (
     CYCLIC,
     EDGE_TABLES,
     HEADER_TABLE,
+    LONE_SURROGATE,
     MAX_DEPTH,
     MAX_VALUES,
     NOT_FINITE,
     NUL_CHARACTER,
     SCHEMA_RULE,
+    SURROGATES,
     TIME_FORMAT,
     TOO_DEEP,
     TOO_LARGE,
@@ -202,7 +204,11 @@ def _parts_of(container: Container) -> list[tuple[Any, bool]]:
 def _scalar_problem(part: Any) -> str | None:
     """What one backend would keep and another refuse in a scalar, or None."""
     if isinstance(part, str):
-        return NUL_CHARACTER if "\x00" in part else None
+        if "\x00" in part:
+            return NUL_CHARACTER
+        # most texts are ASCII: the quick look spares them the search
+        broken = not part.isascii() and SURROGATES.search(part)
+        return LONE_SURROGATE if broken else None
     if isinstance(part, float) and not math.isfinite(part):
         return NOT_FINITE
     return None
@@ -283,8 +289,9 @@ def _unstorable(
 ) -> str | None:
     """What one backend would keep and another refuse, or None.
 
-    A NUL character in a text (PostgreSQL refuses it, F9), a number that is not
-    finite (NaN, inf: JSON has no such number and PostgreSQL refuses it, R2), a
+    A NUL character in a text (PostgreSQL refuses it, F9), a lone surrogate (no
+    backend can write it, the files store raised UnicodeEncodeError), a number that
+    is not finite (NaN, inf: JSON has no such number and PostgreSQL refuses it, R2), a
     container that contains itself ("cyclic", REQ-SLY-014), more than MAX_DEPTH
     levels, a scalar counting as one ("nested too deep", REQ-SLY-013) and more than
     MAX_VALUES values ("too large", REQ-SLY-015). Keys are looked at too, but only

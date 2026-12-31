@@ -86,6 +86,17 @@ class Service(unittest.TestCase):
         self.assertEqual(self.writer.reader.read_graph("taken")["current"], 1)
         self.assertEqual(self.backend.ids("graph_changes"), ["taken/1"])
 
+    def test_a_description_the_stores_cannot_keep_is_refused(self):
+        """Verify S1b F-02: Example: a lone surrogate or a NUL -> 422 refused, rule schema (IF-104 v4, a record check), nothing stored; an emoji and a line break are kept; 7 -> ""."""
+        for text, detail in (("\ud800", "a lone surrogate"), ("a\udfffb", "a lone surrogate"), ("a\x00b", "a NUL character")):
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(self.refusal({"id": "d", "kind": "context", "description": text}), (422, "refused", {"rule": "schema", "detail": detail}))
+        self.assertEqual((self.backend.ids("graphs"), self.backend.ids("graph_changes")), ([], []))
+        for number, (text, kept) in enumerate((("\U0001f600 \u00e4\nb", "\U0001f600 \u00e4\nb"), ("", ""), (7, ""))):
+            with self.subTest(text=text):
+                self.writer.create({"id": "d%d" % number, "kind": "context", "description": text}, "anna", 64)
+                self.assertEqual(self.writer.reader.read_graph("d%d" % number)["graph"]["description"], kept)
+
     def test_a_refusal_writes_nothing(self):
         """REQ-API-107, 109: Example: after four refusals the store holds no graph and no record."""
         for body in ({"id": "..", "kind": "context"}, {"id": "x", "kind": "nonsense"}, {"id": "y", "kind": 1}, {"id": "", "kind": "context"}):
@@ -123,6 +134,12 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.post(web, bad, account=None), (401, {"error": "not_logged_in"}))
         self.assertEqual(self.post(web, bad, account="ben"), (403, {"error": "not_owner"}))
         self.assertEqual(self.post(web, bad, origin="https://evil.example"), (403, {"error": "bad_origin"}))
+        self.assertEqual(self.backend.ids("graphs"), [])
+
+    def test_a_description_with_a_lone_surrogate_is_refused_not_a_server_error(self):
+        """Verify S1b F-02: Example: the JSON escape \\ud800 in the description -> 422 refused, rule schema (it was a 500); nothing is stored."""
+        answer = self.post(self.client(), {"id": "ds1", "kind": "context", "description": "\ud800"})
+        self.assertEqual(answer, (422, {"error": "refused", "rule": "schema", "detail": "a lone surrogate"}))
         self.assertEqual(self.backend.ids("graphs"), [])
 
     def test_the_id_limit_is_the_blueprints_argument(self):

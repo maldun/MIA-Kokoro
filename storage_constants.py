@@ -4,6 +4,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 """The constants of the Storage layer: the limits of a document, the words."""
 
+import re
 from typing import Final
 
 # levels of a document for every table, the document itself is level 1 (REQ-SLY-013)
@@ -17,8 +18,11 @@ TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
 
 # the rule of a StorageError("invalid") for a document the backends cannot keep alike
 SCHEMA_RULE: Final = "schema"
+# half of a surrogate pair, no character of its own: UTF-8 cannot write it
+SURROGATES: Final = re.compile("[\ud800-\udfff]")
 # its details
 NUL_CHARACTER: Final = "a NUL character"
+LONE_SURROGATE: Final = "a lone surrogate"
 NOT_FINITE: Final = "a number that is not finite"
 CYCLIC: Final = "cyclic"
 TOO_DEEP: Final = "nested too deep"
