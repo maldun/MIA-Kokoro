@@ -230,6 +230,24 @@ class LaterWrites(unittest.TestCase):
         self.save(graph_id, [self.step("a" * 7, "one")])
         self.assert_refused(lambda: self.save(graph_id, [self.step("a" * 7, "two"), self.step("b" * 8, "b")]), "an id too long")
 
+    def test_a_version_kept_without_its_record_is_warned_about(self):
+        """REQ-API-040 (F-19 of MIA's Verify S1b): Example: a changed list too large for the record -> the version is kept, `logged` is false, one warning names graph, version
+        and error; a save with its record warns about nothing."""
+        # Given a step with a large list, kept with its record: nothing is logged
+        large = self.step("a", "one")
+        large["data"]["items"] = list(range(60_000))
+        with self.assertNoLogs("graph_edit", "WARNING"):
+            self.assertTrue(self.save("c1", [large])["logged"])
+        # When another list takes its place: the record holds both, which is too large
+        other = {**large, "data": {**large["data"], "items": list(range(1, 60_001))}}
+        with self.assertLogs("graph_edit", "WARNING") as seen:
+            answer = self.save("c1", [other])
+        # Then the version is there without its record, and the log says so once
+        self.assertEqual((answer["changed"], answer["logged"]), (True, False))
+        self.assertEqual(len(seen.output), 1)
+        for part in ("'c1'", f"version {answer['version']}", "StorageError", "too large"):
+            self.assertIn(part, seen.output[0])
+
 
 class StoreIds(unittest.TestCase):
     def test_the_longest_id_is_the_longest_file_name(self):

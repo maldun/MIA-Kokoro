@@ -13,6 +13,7 @@ layer to restore a graph.
 """
 
 import json
+import logging
 from collections.abc import Callable
 from typing import Any, TypedDict, Unpack
 
@@ -52,6 +53,8 @@ __all__ = [
     "restore_version",
     "stored_call",
 ]
+
+log = logging.getLogger("graph_edit")
 
 
 class NotFoundError(Exception):
@@ -482,7 +485,7 @@ def _log(
     """Write the record of changes once (REQ-API-039).
 
     Never over a record with its ID; a record that cannot be written leaves the version
-    kept and listed as made before the record (REQ-API-040).
+    kept and listed as made before the record (REQ-API-040), with a warning in the log.
     """
     try:
         # 0: only while no record has this ID
@@ -495,6 +498,15 @@ def _log(
         )
     # `conflict` (a record is there already), a lost connection or a failing disk:
     # the version stays without this record
-    except Exception:
+    except Exception as error:
+        log.warning(
+            "version %s of graph %r is kept without its record of changes: "
+            "%s: %.200s (%s)",
+            version,
+            graph_id,
+            type(error).__name__,
+            error,
+            getattr(error, "detail", None),
+        )
         return False
     return True
