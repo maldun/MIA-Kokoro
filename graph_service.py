@@ -5,10 +5,10 @@
 """The graph services of the core, with no web framework.
 
 The reads (GraphReader) and the checked writes (GraphWriter) of stored graphs on an
-IF-102 backend, the owner's trust in a code step (IF-104 v5), and the builder runs
-(BuilderRuns: a document in, a run in the background, its state and result out). The
-routes of graph_api_v2 only translate them to HTTP; any other agent calls them directly
-(G-V4.KOKORO prototype, findings 2 and 14).
+IF-102 backend, the owner's trust in a code step and in the code tool (IF-104 v5), and
+the builder runs (BuilderRuns: a document in, a run in the background, its state and
+result out). The routes of graph_api_v2 only translate them to HTTP; any other agent
+calls them directly (G-V4.KOKORO prototype, findings 2 and 14).
 """
 
 import hashlib
@@ -30,6 +30,7 @@ from . import (
     graph_rule_set,
     graph_service_constants,
 )
+from .constants import CODE_TOOL
 from .graph_edit import (
     HEADER_FIELDS,
     KIND_HEADER_FIELDS,
@@ -74,6 +75,16 @@ class _NoEvents:
 
 def _toolbox(storage: Storage, is_owner: Callable[[str], bool]) -> Toolbox:
     return Toolbox(WorkflowLibrary(storage), is_owner, _NoEvents())
+
+
+def seed_code_tool(backend: Backend) -> None:
+    """Put the code tool's entry, untrusted, into a store that lacks it.
+
+    The agent calls this at its start; the trust of an entry that exists stays.
+
+    Requirements: REQ-CODE-022.
+    """
+    _toolbox(Storage(backend), lambda account: False).seed_code_tool()
 
 
 def _marks(data: Json, toolbox: Any) -> Json:
@@ -415,6 +426,11 @@ def _step_trust_refused(error: ToolboxError) -> Exception:
     return RefusedError(status, code, step=error.detail)
 
 
+def _tool_trust_set(toolbox: Toolbox, trust: str, account: str) -> Json:
+    toolbox.set_trust(CODE_TOOL, trust, account)
+    return {"id": CODE_TOOL, "trust": trust, "by": account}
+
+
 # two creations of one new ID at once give one version and one refusal; the lock is
 # the process's, so it holds for every writer of it
 _CREATING = threading.Lock()
@@ -492,6 +508,44 @@ class GraphWriter:
         """
         untrust = _toolbox(self.storage, is_owner).untrust_step
         return self._step_trust(untrust, graph_id, body, account)
+
+    def trust_tool(
+        self, tool_id: str, account: str, is_owner: Callable[[str], bool]
+    ) -> Json:
+        """Route 18: trust the code tool; an entry the store lacks is made first.
+
+        No step gets step trust from it (D-729).
+
+        Requirements: REQ-CODE-021.
+        """
+        toolbox = self._code_tool_box(tool_id, account, is_owner)
+        toolbox.seed_code_tool()
+        return _tool_trust_set(toolbox, "trusted", account)
+
+    def untrust_tool(
+        self, tool_id: str, account: str, is_owner: Callable[[str], bool]
+    ) -> Json:
+        """Route 19: take the trust in the code tool back; step trust stays.
+
+        Requirements: REQ-CODE-021.
+        """
+        toolbox = self._code_tool_box(tool_id, account, is_owner)
+        if _marks({"toolbox_id": tool_id}, toolbox)["trust"] != "trusted":
+            raise RefusedError(HTTP_CONFLICT, "not_trusted", id=tool_id)
+        return _tool_trust_set(toolbox, "untrusted", account)
+
+    def _code_tool_box(
+        self, tool_id: str, account: str, is_owner: Callable[[str], bool]
+    ) -> Toolbox:
+        """The toolbox for a change of the code tool's trust, by the owner only.
+
+        The toolbox lets any account take trust back; these routes do not.
+        """
+        if not is_owner(account):
+            raise RefusedError(HTTP_FORBIDDEN, "not_owner")
+        if tool_id != CODE_TOOL:
+            raise RefusedError(HTTP_UNPROCESSABLE, "not_code_tool", id=tool_id)
+        return _toolbox(self.storage, is_owner)
 
     def _step_trust(
         self,

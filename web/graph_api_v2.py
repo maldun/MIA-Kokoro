@@ -13,9 +13,9 @@ names (files or PostgreSQL, REQ-API-018); while it does not answer, every graph 
 says store_unreachable and changes nothing (REQ-API-050). With a copy set the routes
 read the copy and write the live store; after each write the written graph is moved into
 the copy before the answer, which says `copy: "moved"` or `"behind"` (REQ-API-066, 102,
-103; IF-104 v3 as A-270 changed it). The trust in a code step (IF-104 v5) is written to
-the store the writes go to and nothing is moved: step trust does not travel with a graph
-(REQ-CODE-019).
+103; IF-104 v3 as A-270 changed it). The trust in a code step and in the code tool
+(IF-104 v5) is written there too, and its records alone follow into the copy, no graph:
+step trust does not travel with a graph (REQ-CODE-019, 024).
 """
 
 import logging
@@ -26,6 +26,7 @@ from flask import Blueprint, g, jsonify, request
 from flask.typing import ResponseReturnValue
 
 from .. import graph_profiles
+from ..constants import CODE_TOOL
 from ..graph_edit import NotFoundError, RefusedError
 from ..graph_service import BuilderRefusedError, BuilderRuns, GraphReader, GraphWriter
 from ..graph_service_constants import DEFAULT_GRAPH_ID_MAX_CHARS, DEFAULT_LABEL_CHARS
@@ -40,7 +41,16 @@ from .graph_api_constants import (
     OPEN_ROUTES,
     WRITES,
 )
-from .stores import Transfer, moved, opened, reachable, store_answer, store_setting
+from .stores import (
+    Records,
+    Transfer,
+    moved,
+    moved_records,
+    opened,
+    reachable,
+    store_answer,
+    store_setting,
+)
 
 __all__ = [
     "BuilderRuns",
@@ -198,15 +208,37 @@ class _Routes:
         )
 
     def trust_step(self, graph_id: str) -> ResponseReturnValue:
-        return self.trusted(GraphWriter.trust_step, graph_id)
+        return self.step_trusted(GraphWriter.trust_step, graph_id)
 
     def untrust_step(self, graph_id: str) -> ResponseReturnValue:
-        return self.trusted(GraphWriter.untrust_step, graph_id)
+        return self.step_trusted(GraphWriter.untrust_step, graph_id)
 
-    def trusted(
+    def step_trusted(
         self, action: Callable[..., Json], graph_id: str
     ) -> ResponseReturnValue:
-        """A trust route's answer on the store the writes go to; no graph is moved."""
+        return self.trusted(
+            action,
+            (graph_id, _body()),
+            lambda answer: [("step_trust", f"{graph_id}/{answer['step']}")],
+        )
+
+    def trust_tool(self, tool_id: str) -> ResponseReturnValue:
+        return self.trusted(GraphWriter.trust_tool, (tool_id,), _tool_records)
+
+    def untrust_tool(self, tool_id: str) -> ResponseReturnValue:
+        return self.trusted(GraphWriter.untrust_tool, (tool_id,), _tool_records)
+
+    def trusted(
+        self,
+        action: Callable[..., Json],
+        asked: tuple[Any, ...],
+        records: Callable[[Json], Records],
+    ) -> ResponseReturnValue:
+        """A trust route's answer on the store the writes go to.
+
+        With a copy set the `records` of the answer then follow into the copy, and the
+        answer says so (REQ-CODE-024). A refusal raises before any move.
+        """
         target = self.written()
         if target is None:
             return _store_unreachable()
@@ -217,7 +249,16 @@ class _Routes:
             return owner
 
         writer = self.writer(target)
-        return jsonify(action(writer, graph_id, _body(), g.graph_account, is_owner))
+        answer = action(writer, *asked, g.graph_account, is_owner)
+        if self.live is not None and self.transfer is not None:
+            answer["copy"] = moved_records(
+                target,
+                self.backend,
+                records(answer),
+                self.log,
+                transfer=self.transfer,
+            )
+        return jsonify(answer)
 
     def list_graphs(self) -> ResponseReturnValue:
         return jsonify(self.reader.list_graphs())
@@ -244,6 +285,11 @@ class _Routes:
 
     def toolbox(self) -> ResponseReturnValue:
         return jsonify(self.reader.toolbox_entries())
+
+
+def _tool_records(_answer: Json) -> Records:
+    """Where the code tool's trust is kept: its entry and the entry's marks."""
+    return [("transforms", CODE_TOOL), ("transform_meta", CODE_TOOL)]
 
 
 def _store_unreachable() -> ResponseReturnValue:
@@ -337,6 +383,8 @@ def create_graph_v2_blueprint(
         ("POST", one + "/copy-step", "copy_step", routes.copy_step),
         ("POST", one + "/trust-step", "trust_step", routes.trust_step),
         ("POST", one + "/untrust-step", "untrust_step", routes.untrust_step),
+        ("POST", "/toolbox/<tool_id>/trust", "trust_tool", routes.trust_tool),
+        ("POST", "/toolbox/<tool_id>/untrust", "untrust_tool", routes.untrust_tool),
     ]
     for method, rule, endpoint, view in writes:
         bp.add_url_rule(rule, endpoint, view, methods=[method])

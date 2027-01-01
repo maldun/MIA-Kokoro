@@ -5,8 +5,9 @@
 """The stores behind the graph web part, with no web framework.
 
 Which store the configuration names, whether it answers, the read copy beside the live
-store and the move of a written graph into that copy. What keeps a copy in step is the
-agent's: it hands in an object with `move_graph` and `lag_summary`.
+store and the move of a written graph or a changed trust into that copy. What keeps a
+copy in step is the agent's: it hands in an object with `move_graph`, `move_records` and
+`lag_summary`.
 """
 
 import os
@@ -17,12 +18,22 @@ from ..json_types import Json
 from ..storage import Backend
 from .graph_api_constants import STORES, WHY_BEHIND
 
+# (table, record ID) of the records a changed trust is kept in
+Records = list[tuple[str, str]]
+
 
 class Transfer(Protocol):
-    """What keeps a read copy in step with the live store (REQ-API-064, 102)."""
+    """What keeps a read copy in step with the live store.
+
+    Requirements: REQ-API-064, REQ-API-102, REQ-CODE-024.
+    """
 
     def move_graph(self, source: Any, target: Any, graph_id: str) -> object:
         """Move the versions of a graph the target lacks."""
+        ...
+
+    def move_records(self, source: Any, target: Any, records: Records) -> object:
+        """Move the versions of these records the target lacks."""
         ...
 
     def lag_summary(self, live: Any, copy: Any) -> Json:
@@ -98,8 +109,44 @@ def moved(
     and the next sync carries it. `move_graph` is looked up when called
     (TR-EDITPLUS-005).
     """
+    return _arrived(
+        lambda: transfer.move_graph(written, copy, graph_id),
+        f"The graph {graph_id}",
+        "the next sync carries it",
+        log,
+    )
+
+
+def moved_records(
+    written: Backend,
+    copy: Backend,
+    records: Records,
+    log: Callable[[str], object],
+    *,
+    transfer: Transfer,
+) -> str:
+    """The `copy` field of a trust route's answer, as `moved` gives it for a graph.
+
+    Requirements: REQ-CODE-024.
+    """
+    synced = all(table == "step_trust" for table, _ in records)
+    # a sync carries no toolbox entry, so the tool's trust waits for its next change
+    later = f"the next {'sync' if synced else 'change of it'} carries it"
+    names = ", ".join(f"{table} {record_id}" for table, record_id in records)
+    return _arrived(
+        lambda: transfer.move_records(written, copy, records),
+        f"The change of trust ({names})",
+        later,
+        log,
+    )
+
+
+def _arrived(
+    move: Callable[[], object], what: str, later: str, log: Callable[[str], object]
+) -> str:
+    """Whether the move ran: "moved", or "behind" with one log line on why."""
     try:
-        transfer.move_graph(written, copy, graph_id)
+        move()
     except Exception as err:
         # the copy's lock, own versions in the copy, a failing disk: the write is kept
         # either way
@@ -107,8 +154,8 @@ def moved(
         why = WHY_BEHIND.get(code) if isinstance(code, str) else None
         why = why or f"{type(err).__name__}: {err}"
         log(
-            f"The graph {graph_id} was written to the live store but not moved into "
-            f"the copy: {why}; the next sync carries it"
+            f"{what} was written to the live store but not moved into the copy: {why}; "
+            f"{later}"
         )
         return "behind"
     return "moved"

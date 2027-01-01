@@ -2,8 +2,9 @@
 # This Source Code Form is subject to the terms of the Mozilla Public License,
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
-"""Unit tests of the trust routes of the graph web part and of what route 4 shows of a step (IF-104 v5 routes 16, 17 and `steps`; REQ-CODE-001,
-002, 004, 014, 017, 020 of MIA's G-V4.GRAPHAPI.CODE) on a files store in a fresh folder. The contract is checked on MIA's side (TC-IF-104-039 to 041).
+"""Unit tests of the trust routes of the graph web part and of what route 4 shows of a step (IF-104 v5 routes 16 to 19 and `steps`; REQ-CODE-001,
+002, 004, 014, 017, 020 to 022, 024 of MIA's G-V4.GRAPHAPI.CODE) on a files store in a fresh folder. The contract is checked on MIA's side
+(TC-IF-104-039 to 042).
 Run with: python tests/test_step_trust_routes.py"""
 import copy
 import os
@@ -18,8 +19,8 @@ sys.path.insert(0, ROOT)
 from flask import Flask                                              # noqa: E402
 
 from mia_kokoro.graph_model import GraphModel                        # noqa: E402
-from mia_kokoro.graph_service import GraphReader, GraphWriter, Refused  # noqa: E402
-from mia_kokoro.storage import Storage                               # noqa: E402
+from mia_kokoro.graph_service import GraphReader, GraphWriter, Refused, seed_code_tool  # noqa: E402
+from mia_kokoro.storage import Storage, StorageError                 # noqa: E402
 from mia_kokoro.storage_files import FileBackend                     # noqa: E402
 from mia_kokoro.toolbox import Toolbox                               # noqa: E402
 from mia_kokoro.web import graph_api_v2                              # noqa: E402
@@ -178,17 +179,114 @@ class Routes(Base):
             self.assertEqual(self.post(web, route, {"step": "C"}), (503, {"error": "store_unreachable"}))
 
 
+class ToolRoutes(Base):
+    def setUp(self):
+        self.root, self.backend = self.store()
+        self.web = self.client(self.backend)
+
+    def ask(self, route, tool="code.python", account="anna", origin=ORIGIN, web=None):
+        headers = {"Origin": origin, **({"X-Account": account} if account else {})}
+        answer = (web or self.web).post("/api/v2/toolbox/%s/%s" % (tool, route), json={}, headers=headers)
+        return answer.status_code, answer.get_json()
+
+    def listed(self):
+        entries = self.web.get("/api/v2/toolbox", headers={"X-Account": "ben"}).get_json()
+        return {e["id"]: e["trust"] for e in entries}
+
+    def test_the_owner_trusts_the_code_tool_and_takes_it_back(self):
+        """REQ-CODE-021: Example: no entry yet -> trust 200, listed trusted, twice the same answer; untrust 200; again 409 not_trusted; no step trust."""
+        self.assertNotIn("code.python", self.listed())
+        trusted = (200, {"id": "code.python", "trust": "trusted", "by": "anna"})
+        self.assertEqual([self.ask("trust"), self.ask("trust")], [trusted, trusted])
+        self.assertEqual(self.listed()["code.python"], "trusted")
+        self.assertIsNone(self.steps(self.web)["C"]["step_trust"])
+        self.assertEqual(self.ask("untrust"), (200, {"id": "code.python", "trust": "untrusted", "by": "anna"}))
+        self.assertEqual(self.listed()["code.python"], "untrusted")
+        self.assertEqual(self.ask("untrust"), (409, {"error": "not_trusted", "id": "code.python"}))
+
+    def test_every_refusal_writes_nothing(self):
+        """REQ-CODE-021: Example: no login 401, ben 403 not_owner (also for tool.imp), a foreign Origin 403, tool.imp 422 not_code_tool, a missing entry 409 on untrust."""
+        before = files(self.root)
+        for route in ("trust", "untrust"):
+            with self.subTest(route=route):
+                self.assertEqual(self.ask(route, account=None), (401, {"error": "not_logged_in"}))
+                for tool in ("code.python", "tool.imp"):
+                    self.assertEqual(self.ask(route, tool, account="ben"), (403, {"error": "not_owner"}))
+                self.assertEqual(self.ask(route, origin="http://evil.example"), (403, {"error": "bad_origin"}))
+                for tool in ("tool.imp", "check.number", "no.such"):
+                    self.assertEqual(self.ask(route, tool), (422, {"error": "not_code_tool", "id": tool}))
+        self.assertEqual(self.ask("untrust"), (409, {"error": "not_trusted", "id": "code.python"}))
+        self.assertEqual(files(self.root), before)
+
+    def test_the_entry_is_seeded_once_and_keeps_its_trust(self):
+        """REQ-CODE-022: Example: seeded -> untrusted; trusted by anna, seeded again -> still trusted and no file changes."""
+        seed_code_tool(self.backend)
+        self.assertEqual(self.listed()["code.python"], "untrusted")
+        self.ask("trust")
+        before = files(self.root)
+        seed_code_tool(self.backend)
+        self.assertEqual(files(self.root), before)
+
+
+class Mover:
+    """stands in for the agent's transfer: appends the versions the copy lacks, or fails with `error`"""
+
+    def __init__(self, error=None):
+        self.error, self.calls = error, []
+
+    def move_records(self, source, target, records):
+        self.calls.append(list(records))
+        if self.error:
+            raise self.error
+        for table, record_id in records:
+            for entry in source.versions(table, record_id)[len(target.versions(table, record_id)):]:
+                target.append(table, record_id, entry)
+
+
 class ReadCopy(Base):
-    def test_the_trust_is_written_to_the_live_store_and_nothing_is_moved(self):
-        """REQ-CODE-019: Example: with a copy set the record is in the live store only, no transfer is called, and the answer has no key `copy`."""
-        live_root, live = self.store()
-        copy_root, copied = self.store()
-        before = files(copy_root)
-        web = self.client(copied, live=lambda: live, transfer=object())
-        status, trusted = self.post(web, "trust-step", {"step": "C"})
-        self.assertEqual((status, "copy" in trusted), (200, False))
-        self.assertEqual(len(WorkflowLibrary(Storage(live)).step_trust_history("g1", "C")), 1)
-        self.assertEqual(files(copy_root), before)
+    def setUp(self):
+        self.live, self.copied = self.store()[1], self.store()[1]
+
+    def ask(self, web, path, body):
+        answer = web.post("/api/v2" + path, json=body, headers={"Origin": ORIGIN, "X-Account": "anna"})
+        return answer.status_code, answer.get_json()
+
+    def test_a_change_of_trust_is_brought_into_the_copy(self):
+        """REQ-CODE-024: Example: trust-step, untrust-step, tool trust -> copy "moved", each shown by the next read; only the trust's records are moved."""
+        mover = Mover()
+        web = self.client(self.copied, live=lambda: self.live, transfer=mover)
+        for route, shown in (("trust-step", True), ("untrust-step", False)):
+            status, answer = self.ask(web, "/graphs/g1/" + route, {"step": "C"})
+            self.assertEqual((status, answer.get("copy")), (200, "moved"))
+            self.assertEqual(self.steps(web)["C"]["step_trust"] is not None, shown)
+        self.assertEqual(self.ask(web, "/toolbox/code.python/trust", {})[1].get("copy"), "moved")
+        listed = web.get("/api/v2/toolbox", headers={"X-Account": "ben"}).get_json()
+        self.assertIn(("code.python", "trusted"), [(e["id"], e["trust"]) for e in listed])
+        tool = [("transforms", "code.python"), ("transform_meta", "code.python")]
+        self.assertEqual(mover.calls, [[("step_trust", "g1/C")]] * 2 + [tool])
+
+    def test_a_copy_that_cannot_be_written_is_behind_and_logged(self):
+        """REQ-CODE-024: Example: the copy locked, or a transfer without move_records -> 200 "behind", the trust in the live store, one log line."""
+        for number, transfer in enumerate((Mover(StorageError("locked")), object()), 1):
+            lines = []
+            web = self.client(self.copied, live=lambda: self.live, transfer=transfer, log=lines.append)
+            status, answer = self.ask(web, "/graphs/g1/trust-step", {"step": "C"})
+            self.assertEqual((status, answer.get("copy")), (200, "behind"))
+            self.assertEqual(len(WorkflowLibrary(Storage(self.live)).step_trust_history("g1", "C")), number)
+            self.assertIsNone(self.steps(web)["C"]["step_trust"])
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn("g1/C", lines[0])
+            self.assertIn("the next sync carries it", lines[0])
+            self.assertEqual(self.ask(web, "/toolbox/code.python/trust", {})[1].get("copy"), "behind")
+            self.assertIn("the next change of it carries it", lines[1])
+
+    def test_a_refusal_moves_nothing(self):
+        """REQ-CODE-024: Example: untrust-step of an untrusted step -> 409 without `copy`, no move asked; with no copy set the answer has no key `copy`."""
+        mover = Mover()
+        web = self.client(self.copied, live=lambda: self.live, transfer=mover)
+        status, answer = self.ask(web, "/graphs/g1/untrust-step", {"step": "C"})
+        self.assertEqual((status, "copy" in answer, mover.calls), (409, False, []))
+        self.assertNotIn("copy", self.ask(self.client(self.live), "/graphs/g1/trust-step", {"step": "C"})[1])
 
 
 class Service(Base):
