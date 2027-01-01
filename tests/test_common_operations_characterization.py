@@ -474,7 +474,10 @@ def steps_and_places():
                 raise toolbox.ToolboxError("unknown", tid)
             return {"trust": "trusted", "lifecycle": "released", "reason": None}
 
-    graph = {"nodes": [step("a", toolbox_id="known"), step("b", "master", "gone"), step("c", "data"), {"id": "d"}, step("e", toolbox_id="known")],
+        def step_trust(self, graph_id, step_id):
+            return None
+
+    graph = {"id": "g", "nodes": [step("a", toolbox_id="known"), step("b", "master", "gone"), step("c", "data"), {"id": "d"}, step("e", toolbox_id="known")],
              "edges": [{"from": "c", "to": "a", "data": {"role": "code"}}, {"from": "c", "to": "b"}, {"from": "a", "to": "e", "data": None}]}
     out = [gs.steps_of(graph, Box()), gs.steps_of(dict(graph, kind="context"), None)]
     places = ({"x": 1, "y": 2.5}, {"x": True, "y": 1}, {"x": 1, "y": False}, {"x": float("nan"), "y": 1}, {"x": 1, "y": float("inf")},
@@ -620,7 +623,7 @@ CASES = {f.__name__: f for f in (surface, picks, late_and_bind, quote_checked, r
 
 
 EXPECTED = {
-    'surface': 'a3d8e295bc3dcdd1',
+    'surface': '9732790835719f9c',
     'picks': '19a4bae4e4cf4e42',
     'late_and_bind': '34550f95cf43bfae',
     'quote_checked': 'a5f9a4c88e4f0d34',
@@ -633,7 +636,7 @@ EXPECTED = {
     'turn_client': 'fdf24328cd97e517',
     'profiles': '578aa1f7847072e0',
     'ollama': 'c1634d1a4c902bb2',
-    'steps_and_places': '443b19aa3faf1968',
+    'steps_and_places': '830cf4f52c9443ef',
     'services': '01b4371367e4b92d',
     'builds': '1b3c09b749a38099',
     'refused_error': '7ee402eb66bf6a7e',

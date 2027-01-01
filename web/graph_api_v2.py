@@ -13,7 +13,9 @@ names (files or PostgreSQL, REQ-API-018); while it does not answer, every graph 
 says store_unreachable and changes nothing (REQ-API-050). With a copy set the routes
 read the copy and write the live store; after each write the written graph is moved into
 the copy before the answer, which says `copy: "moved"` or `"behind"` (REQ-API-066, 102,
-103; IF-104 v3 as A-270 changed it).
+103; IF-104 v3 as A-270 changed it). The trust in a code step (IF-104 v5) is written to
+the store the writes go to and nothing is moved: step trust does not travel with a graph
+(REQ-CODE-019).
 """
 
 import logging
@@ -195,6 +197,28 @@ class _Routes:
             lambda w: w.copy_step(graph_id, _body(), g.graph_account), graph_id
         )
 
+    def trust_step(self, graph_id: str) -> ResponseReturnValue:
+        return self.trusted(GraphWriter.trust_step, graph_id)
+
+    def untrust_step(self, graph_id: str) -> ResponseReturnValue:
+        return self.trusted(GraphWriter.untrust_step, graph_id)
+
+    def trusted(
+        self, action: Callable[..., Json], graph_id: str
+    ) -> ResponseReturnValue:
+        """A trust route's answer on the store the writes go to; no graph is moved."""
+        target = self.written()
+        if target is None:
+            return _store_unreachable()
+        # the guard has asked the agent's check about this account
+        owner: bool = g.graph_owner
+
+        def is_owner(_account: str) -> bool:
+            return owner
+
+        writer = self.writer(target)
+        return jsonify(action(writer, graph_id, _body(), g.graph_account, is_owner))
+
     def list_graphs(self) -> ResponseReturnValue:
         return jsonify(self.reader.list_graphs())
 
@@ -311,6 +335,8 @@ def create_graph_v2_blueprint(
         ("POST", one + "/restore", "restore", routes.restore),
         ("PUT", one + "/arrangement", "save_arrangement", routes.save_arrangement),
         ("POST", one + "/copy-step", "copy_step", routes.copy_step),
+        ("POST", one + "/trust-step", "trust_step", routes.trust_step),
+        ("POST", one + "/untrust-step", "untrust_step", routes.untrust_step),
     ]
     for method, rule, endpoint, view in writes:
         bp.add_url_rule(rule, endpoint, view, methods=[method])

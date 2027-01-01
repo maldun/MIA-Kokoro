@@ -5,9 +5,10 @@
 """The graph services of the core, with no web framework.
 
 The reads (GraphReader) and the checked writes (GraphWriter) of stored graphs on an
-IF-102 backend, and the builder runs (BuilderRuns: a document in, a run in the
-background, its state and result out). The routes of graph_api_v2 only translate them to
-HTTP; any other agent calls them directly (G-V4.KOKORO prototype, findings 2 and 14).
+IF-102 backend, the owner's trust in a code step (IF-104 v5), and the builder runs
+(BuilderRuns: a document in, a run in the background, its state and result out). The
+routes of graph_api_v2 only translate them to HTTP; any other agent calls them directly
+(G-V4.KOKORO prototype, findings 2 and 14).
 """
 
 import hashlib
@@ -45,8 +46,10 @@ from .graph_service_constants import (
     BUILD_MODELS,
     HTTP_BAD_REQUEST,
     HTTP_CONFLICT,
+    HTTP_FORBIDDEN,
     HTTP_NOT_FOUND,
     HTTP_UNPROCESSABLE,
+    STEP_REFUSALS,
 )
 from .json_types import Json, is_dict, is_list
 from .storage import Backend, Storage, StorageError
@@ -62,11 +65,15 @@ Build = Callable[[str, bytes, list[tuple[str, str]], str], Json]
 
 
 class _NoEvents:
-    """The events of the reader's toolbox, which only looks up and offers."""
+    """The events of this module's toolboxes: they look up, offer and trust steps."""
 
     def record(self, event: Json) -> None:
-        """Refuse: a reader records nothing."""
-        raise RuntimeError("the graph reader records no events")
+        """Refuse: none of these calls records an event."""
+        raise RuntimeError("the graph services record no events")
+
+
+def _toolbox(storage: Storage, is_owner: Callable[[str], bool]) -> Toolbox:
+    return Toolbox(WorkflowLibrary(storage), is_owner, _NoEvents())
 
 
 def _marks(data: Json, toolbox: Any) -> Json:
@@ -82,7 +89,8 @@ def _marks(data: Json, toolbox: Any) -> Json:
     return {
         "trust": entry["trust"],
         "lifecycle": entry["lifecycle"],
-        "reason": entry["reason"] or "it is in the toolbox",
+        # as stored: a trusted entry has none (REQ-CODE-020)
+        "reason": entry["reason"] or "",
     }
 
 
@@ -90,10 +98,27 @@ def _data(item: Json) -> Json:
     return item.get("data") or {}
 
 
+def _trust_marks(graph: Json, step_id: str, toolbox: Any) -> Json:
+    """The step trust of a code step and whether its content changed since then.
+
+    The fingerprint is computed only for a trusted step.
+
+    Requirements: REQ-CODE-014.
+    """
+    record = toolbox.step_trust(graph["id"], step_id)
+    if record is None:
+        return {"step_trust": None, "changed_since_trusted": False}
+    return {
+        "step_trust": {key: record[key] for key in ("fingerprint", "by", "time")},
+        "changed_since_trusted": toolbox.changed_since_trusted(graph, step_id),
+    }
+
+
 def steps_of(graph: Json, toolbox: Any) -> dict[str, Json]:
     """The kind of each step and the marks of its toolbox entry.
 
-    The marks are those of a processing or loop-controlling step (REQ-API-027, 028); a
+    The marks are those of a processing or loop-controlling step (REQ-API-027,
+    REQ-CODE-014); a code step also shows its step trust, as `graph` has the step. A
     context graph's steps carry the kind only.
     """
     if graph.get("kind") == "context":
@@ -106,13 +131,14 @@ def steps_of(graph: Json, toolbox: Any) -> dict[str, Json]:
         data = _data(node)
         info: Json = {"kind": data.get("type", "unknown")}
         if info["kind"] in ("transform", "master"):
-            # changed_since_trusted is fixed until G-V4.GRAPHAPI.CODE records the
-            # trusted content (REQ-API-028)
             info.update(
                 _marks(data, toolbox),
                 code=node["id"] in coded,
+                # only a code step has content that is trusted (D-720)
                 changed_since_trusted=False,
             )
+            if info["code"]:
+                info.update(_trust_marks(graph, node["id"], toolbox))
         steps[node["id"]] = info
     return steps
 
@@ -141,10 +167,8 @@ class GraphReader:
         """Open the storage, the graph model and the toolbox of the backend."""
         self.storage = Storage(backend)
         self.model = graph_model.GraphModel(self.storage)
-        # look_up only: no events, no owner needed
-        self.toolbox = Toolbox(
-            WorkflowLibrary(self.storage), lambda account: False, _NoEvents()
-        )
+        # reads only: no owner needed
+        self.toolbox = _toolbox(self.storage, lambda account: False)
 
     def list_graphs(self) -> list[Json]:
         """One summary per stored graph."""
@@ -370,6 +394,27 @@ def _step_data(source: Json, stored: Json, step: str, name: str) -> Json:
     return deepcopy(_data(node))
 
 
+def _asked_step(body: object) -> str:
+    step = body.get("step") if is_dict(body) else None
+    if not isinstance(step, str):
+        raise RefusedError(HTTP_UNPROCESSABLE, "invalid", detail="step")
+    return step
+
+
+def _step_trust_refused(error: ToolboxError) -> Exception:
+    """The refusal of the toolbox as the errors table of IF-104 v5 names it."""
+    if error.code == "owner_only":
+        return RefusedError(HTTP_FORBIDDEN, "not_owner")
+    if error.code == "unknown_step":
+        return NotFoundError("step")
+    # the refusals that name the step; `invalid` is told apart by its rule
+    named = STEP_REFUSALS.get(error.rule or error.code)
+    if named is None:
+        return error
+    status, code = named
+    return RefusedError(status, code, step=error.detail)
+
+
 # two creations of one new ID at once give one version and one refusal; the lock is
 # the process's, so it holds for every writer of it
 _CREATING = threading.Lock()
@@ -417,6 +462,50 @@ class GraphWriter:
         model = graph_model.GraphModel
         refused = None if rules else model(self.storage).record_refusal(graph)
         return {"rules": rules, **({"refused": refused} if refused else {})}
+
+    def trust_step(
+        self,
+        graph_id: str,
+        body: object,
+        account: str,
+        is_owner: Callable[[str], bool],
+    ) -> Json:
+        """Route 16: trust a code step with its content in the current version.
+
+        The graph gets no new version; a refusal writes nothing.
+
+        Requirements: REQ-CODE-001, REQ-CODE-002, REQ-CODE-017.
+        """
+        trust = _toolbox(self.storage, is_owner).trust_step
+        return self._step_trust(trust, graph_id, body, account)
+
+    def untrust_step(
+        self,
+        graph_id: str,
+        body: object,
+        account: str,
+        is_owner: Callable[[str], bool],
+    ) -> Json:
+        """Route 17: take the trust in a code step back; the earlier records stay.
+
+        Requirements: REQ-CODE-002, REQ-CODE-004, REQ-CODE-017.
+        """
+        untrust = _toolbox(self.storage, is_owner).untrust_step
+        return self._step_trust(untrust, graph_id, body, account)
+
+    def _step_trust(
+        self,
+        call: Callable[[Json, str, str], Json],
+        graph_id: str,
+        body: object,
+        account: str,
+    ) -> Json:
+        step = _asked_step(body)
+        graph = self.reader.read_graph(graph_id)["graph"]
+        try:
+            return call(graph, step, account)
+        except ToolboxError as error:
+            raise _step_trust_refused(error) from error
 
     def editable(self, graph_id: str) -> None:
         """The guard of save and restore, before the body (REQ-API-074, 075, ASM-12).

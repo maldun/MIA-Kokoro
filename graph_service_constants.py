@@ -5,13 +5,23 @@
 """The constants of the graph services: statuses, build models, limits of a graph."""
 
 import re
+from types import MappingProxyType
 from typing import Final
 
-# the statuses of the refusals (IF-104 v2/v3, IF-106)
+# the statuses of the refusals (IF-104 v2/v3/v5, IF-106)
 HTTP_BAD_REQUEST: Final = 400
+HTTP_FORBIDDEN: Final = 403
 HTTP_NOT_FOUND: Final = 404
 HTTP_CONFLICT: Final = 409
 HTTP_UNPROCESSABLE: Final = 422
+# the toolbox's refusals of a trust call that name the step: its rule or code, then
+# the status and code of the answer (IF-104 v5 errors)
+STEP_REFUSALS: Final = MappingProxyType(
+    {
+        "not_code_step": (HTTP_UNPROCESSABLE, "not_code_step"),
+        "not_trusted": (HTTP_CONFLICT, "not_trusted"),
+    }
+)
 # the model profiles a build may name (IF-106)
 BUILD_MODELS: Final = ("light", "full")
 
