@@ -26,6 +26,7 @@ from flask.typing import ResponseReturnValue
 from .. import graph_profiles
 from ..graph_edit import NotFoundError, RefusedError
 from ..graph_service import BuilderRefusedError, BuilderRuns, GraphReader, GraphWriter
+from ..graph_service_constants import DEFAULT_GRAPH_ID_MAX_CHARS, DEFAULT_LABEL_CHARS
 from ..json_types import Json
 from ..storage import Backend
 from .access import AccessCheck, judge
@@ -68,6 +69,19 @@ class CopyOptions(TypedDict, total=False):
     log: Callable[[str], object] | None
 
 
+class Options(CopyOptions, total=False):
+    """The read copy and the limits of the routes.
+
+    Attributes:
+        label_chars: the number of characters after which the page shortens a label;
+            route 1 answers it as `limits.label_chars` (IF-104 v4).
+        id_max_chars: the most characters of the ID of a created graph (route 15).
+    """
+
+    label_chars: int
+    id_max_chars: int
+
+
 def _error(status: int, code: str, **fields: Any) -> ResponseReturnValue:
     return jsonify({"error": code, **fields}), status
 
@@ -86,8 +100,10 @@ def _bad_origin(allowed_origins: Callable[[], Any]) -> bool:
 class _Routes:
     """The v2 routes on one backend, the reader and the writers they share."""
 
-    def __init__(self, backend: Backend, store: str, chosen: CopyOptions) -> None:
+    def __init__(self, backend: Backend, store: str, chosen: Options) -> None:
         self.backend, self.store = backend, store
+        self.label_chars = chosen.get("label_chars", DEFAULT_LABEL_CHARS)
+        self.id_max_chars = chosen.get("id_max_chars", DEFAULT_GRAPH_ID_MAX_CHARS)
         self.live = chosen.get("live")
         self.transfer = chosen.get("transfer")
         if self.live is not None and self.transfer is None:
@@ -138,7 +154,13 @@ class _Routes:
         return jsonify(answer)
 
     def me(self) -> ResponseReturnValue:
-        return jsonify({"user": g.graph_account, "owner": g.graph_owner})
+        return jsonify(
+            {
+                "user": g.graph_account,
+                "owner": g.graph_owner,
+                "limits": {"label_chars": self.label_chars},
+            }
+        )
 
     def store_route(self) -> ResponseReturnValue:
         return jsonify(store_answer(self.backend, self.store, self.live, self.transfer))
@@ -151,6 +173,11 @@ class _Routes:
 
     def save(self, graph_id: str) -> ResponseReturnValue:
         return self.kept(lambda w: w.save(graph_id, _body(), g.graph_account), graph_id)
+
+    def create(self) -> ResponseReturnValue:
+        return self.kept(
+            lambda w: w.create(_body(), g.graph_account, self.id_max_chars), ""
+        )
 
     def restore(self, graph_id: str) -> ResponseReturnValue:
         return self.kept(
@@ -241,7 +268,7 @@ def create_graph_v2_blueprint(
     store: str,
     access: AccessCheck,
     allowed_origins: Origins,
-    **chosen: Unpack[CopyOptions],
+    **chosen: Unpack[Options],
 ) -> Blueprint:
     """The v2 routes on `backend` (an IF-102 backend).
 
@@ -250,12 +277,12 @@ def create_graph_v2_blueprint(
         store: the configured name of the store.
         access: the agent's access check (IF-410 v2).
         allowed_origins: gives the origins of the page.
-        chosen: the read copy, see `CopyOptions`.
+        chosen: the read copy and the limits, see `Options`.
 
     Returns:
         The blueprint, under /api/v2.
     """
-    unknown = sorted(set(chosen) - set(CopyOptions.__optional_keys__))
+    unknown = sorted(set(chosen) - set(Options.__optional_keys__))
     if unknown:
         raise TypeError(f"unknown settings: {', '.join(unknown)}")
     routes = _Routes(backend, store, chosen)
@@ -278,6 +305,7 @@ def create_graph_v2_blueprint(
     for rule, endpoint, view in reads:
         bp.add_url_rule(rule, endpoint, view, methods=["GET"])
     writes: list[tuple[str, str, str, Callable[..., ResponseReturnValue]]] = [
+        ("POST", "/graphs", "create", routes.create),
         ("POST", one + "/check", "check", routes.check),
         ("PUT", one, "save", routes.save),
         ("POST", one + "/restore", "restore", routes.restore),

@@ -25,12 +25,13 @@ from .graph_edit_constants import (
     HEADER_FIELDS,
     KEEP_POSITIONAL,
     KIND_HEADER_FIELDS,
+    NO_VERSION,
     STEP_OPS,
     UNPROCESSABLE,
 )
 from .json_types import Json, is_dict, is_list
 from .keywords import add_positional, check_keywords
-from .storage import Storage, StorageError
+from .storage import Storage, StorageError, refuse_unstorable
 
 __all__ = [
     "EDITOR_OPS",
@@ -46,6 +47,7 @@ __all__ = [
     "editor_entries",
     "header_of",
     "keep",
+    "keep_first",
     "problems_of",
     "restore_version",
     "stored_call",
@@ -420,6 +422,13 @@ def keep(
     entries = [{"n": n, **e} for n, e in enumerate(entries_of(), 1)]
     if content(graph) == content(stored["graph"]):
         return None
+    # before the version is kept: it would lose its record of changes without a word
+    try:
+        refuse_unstorable(entries, check_depth=False, check_size=False)
+    except StorageError as err:
+        raise RefusedError(
+            UNPROCESSABLE, "refused", rule=err.rule, detail=err.detail
+        ) from err
     result = graph_model.GraphModel(storage, author=author).save_graph(graph)
     version = result.version
     if not result.saved or version is None:  # a saved result has its version
@@ -434,6 +443,37 @@ def keep(
         "entries": entries,
     }
     return version, len(entries), _log(storage, graph_id, version, record, author)
+
+
+def keep_first(
+    storage: Storage, graph_id: str, graph: Json, author: str
+) -> tuple[int, bool]:
+    """Keep `graph` as the first version of `graph_id` with its record of changes.
+
+    The same rules and record checks as `keep`; the record has no entries and
+    `from_version` 0, which IF-302 v16 allows for a first version and route 7 answers
+    as null for kind `editor` (IF-104 v4 route 15). The caller has seen the ID is free.
+
+    Returns:
+        (version, whether the record was written).
+    """
+    rules = graph_rule_set.rule_report(graph)
+    if rules:
+        raise RefusedError(UNPROCESSABLE, "rules_broken", rules=rules)
+    result = graph_model.GraphModel(storage, author=author).save_graph(graph)
+    version = result.version
+    if not result.saved or version is None:  # a saved result has its version
+        raise RefusedError(
+            UNPROCESSABLE, "refused", rule=result.rule, detail=result.detail
+        )
+    record: Json = {
+        "graph": graph_id,
+        "version": version,
+        "from_version": NO_VERSION,
+        "kind": "editor",
+        "entries": [],
+    }
+    return version, _log(storage, graph_id, version, record, author)
 
 
 def _log(

@@ -107,10 +107,10 @@ class Owners(Web):
 
     @mark.req("REQ-KOK-029")
     def test_me_says_what_the_agent_says(self):
-        """Example: anna -> {"user": "anna", "owner": true}; ben -> owner false."""
+        """Example: anna -> {"user": "anna", "owner": true, "limits": {"label_chars": 50}}; ben -> owner false (IF-104 v4 adds `limits`)."""
         web = self.client(Agent())
         answers = [web.get("/api/v2/me", headers={"X-Account": name}).get_json() for name in ("anna", "ben")]
-        self.assertEqual(answers, [{"user": "anna", "owner": True}, {"user": "ben", "owner": False}])
+        self.assertEqual(answers, [{"user": "anna", "owner": True, "limits": {"label_chars": 50}}, {"user": "ben", "owner": False, "limits": {"label_chars": 50}}])
 
 
 class FailingCheck(Web):

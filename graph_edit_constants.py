@@ -23,3 +23,6 @@ UNPROCESSABLE: Final = 422
 
 # keep: the options that may be given by position, in their order
 KEEP_POSITIONAL: Final = ("author", "kind", "entries_of")
+
+# IF-302 v16: the `from_version` of a first version, which has no version before it
+NO_VERSION: Final = 0

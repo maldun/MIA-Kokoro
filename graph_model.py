@@ -30,7 +30,7 @@ from typing import Any, NamedTuple
 from . import graph_rule_set, graph_tables
 from .graph_constants import CONTEXT_HEADER, HEADER, MEMBER_TABLES, TABLE
 from .json_types import Json
-from .storage import StorageError
+from .storage import StorageError, check_names, refuse_unstorable
 
 __all__ = [
     "CONTEXT_HEADER",
@@ -257,6 +257,20 @@ class GraphModel:
             )
             if broken:
                 return SaveResult(False, None, [], broken["rule"], broken["detail"])
+        return self._first_unstorable([record for _, record, _ in checks])
+
+    def _first_unstorable(self, records: list[Json]) -> SaveResult | None:
+        """The refused result for the first record no backend can keep, or None.
+
+        Its texts, numbers and id; the depth and size are check_record's. Without it
+        the members before the refused one would have a new version already.
+        """
+        try:
+            for record in records:
+                check_names(record["id"], self.author)
+                refuse_unstorable(record, check_depth=False, check_size=False)
+        except StorageError as refusal:
+            return SaveResult(False, None, [], refusal.rule, refusal.detail)
         return None
 
     def _pin(self, table: str, record: Json) -> Json:

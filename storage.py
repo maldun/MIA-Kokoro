@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeGuard
+from urllib.parse import quote
 
 from . import core_tables, graph_tables
 from .json_types import Json
@@ -44,17 +45,22 @@ from .storage_constants import (
     CYCLIC,
     EDGE_TABLES,
     HEADER_TABLE,
+    ID_TOO_LONG,
+    LONE_SURROGATE,
     MAX_DEPTH,
+    MAX_FILE_NAME,
     MAX_VALUES,
     NOT_FINITE,
     NUL_CHARACTER,
     SCHEMA_RULE,
+    SURROGATES,
     TIME_FORMAT,
     TOO_DEEP,
     TOO_LARGE,
     WORKFLOW_NAMES,
     WORKFLOW_TABLES,
 )
+from .storage_files_constants import RECORD_SUFFIX
 
 log = logging.getLogger("storage")
 
@@ -202,7 +208,11 @@ def _parts_of(container: Container) -> list[tuple[Any, bool]]:
 def _scalar_problem(part: Any) -> str | None:
     """What one backend would keep and another refuse in a scalar, or None."""
     if isinstance(part, str):
-        return NUL_CHARACTER if "\x00" in part else None
+        if "\x00" in part:
+            return NUL_CHARACTER
+        # most texts are ASCII: the quick look spares them the search
+        broken = not part.isascii() and SURROGATES.search(part)
+        return LONE_SURROGATE if broken else None
     if isinstance(part, float) and not math.isfinite(part):
         return NOT_FINITE
     return None
@@ -283,8 +293,9 @@ def _unstorable(
 ) -> str | None:
     """What one backend would keep and another refuse, or None.
 
-    A NUL character in a text (PostgreSQL refuses it, F9), a number that is not
-    finite (NaN, inf: JSON has no such number and PostgreSQL refuses it, R2), a
+    A NUL character in a text (PostgreSQL refuses it, F9), a lone surrogate (no
+    backend can write it, the files store raised UnicodeEncodeError), a number that
+    is not finite (NaN, inf: JSON has no such number and PostgreSQL refuses it, R2), a
     container that contains itself ("cyclic", REQ-SLY-014), more than MAX_DEPTH
     levels, a scalar counting as one ("nested too deep", REQ-SLY-013) and more than
     MAX_VALUES values ("too large", REQ-SLY-015). Keys are looked at too, but only
@@ -328,14 +339,30 @@ def refuse_unstorable(
 _copy = graph_tables.copy_document
 
 
-def check_names(record_id: Any, author: Any) -> None:
-    """Refuse an id that is no text, and a name that refuse_unstorable refuses.
+def _id_problem(record_id: str) -> str | None:
+    """Why no record can have this id, or None.
 
-    The id of a record is text (R2: anything else was a TypeError of the backend).
+    Its text, or its length as the name of a file.
+    """
+    problem = _scalar_problem(record_id)
+    if problem:
+        return problem
+    name = quote(record_id, safe="") + RECORD_SUFFIX
+    return ID_TOO_LONG if len(name) > MAX_FILE_NAME else None
+
+
+def check_names(record_id: Any, author: Any) -> None:
+    """Refuse an id that no record can have, and a name refuse_unstorable refuses.
+
+    The id of a record is text (R2: anything else was a TypeError of the backend) and
+    fits into the name of a file.
     """
     if not isinstance(record_id, str):
         raise StorageError("invalid", rule=SCHEMA_RULE, detail="an id that is not text")
-    refuse_unstorable(record_id, author)
+    problem = _id_problem(record_id)
+    if problem:
+        raise StorageError("invalid", rule=SCHEMA_RULE, detail=problem)
+    refuse_unstorable(author)
 
 
 def _agent_validator(table: str, tables: Iterable[TableSet]) -> TableSet:
@@ -439,6 +466,15 @@ class Storage:
         if table not in self.tables:
             raise StorageError("unknown_table", detail=table)
 
+    def _entries(self, table: str, record_id: Any) -> list[Json]:
+        """The entries of a record; none for an id that no record can have.
+
+        The backends raise errors of their own for such an id.
+        """
+        if isinstance(record_id, str) and _id_problem(record_id):
+            return []
+        return self.backend.versions(self._key(table), record_id)
+
     def put(
         self,
         table: str,
@@ -497,7 +533,7 @@ class Storage:
         found = {
             i: [v["version"] for v in self.backend.versions(table, i)]
             for i in record_ids
-            if isinstance(i, str)
+            if isinstance(i, str) and not _id_problem(i)
         }
         return {i: versions for i, versions in found.items() if versions}
 
@@ -560,7 +596,7 @@ class Storage:
     def get(self, table: str, record_id: str, version: int | None = None) -> Json:
         """The entry of a version of a record (the latest by default), as a copy."""
         self._check(table)
-        versions = self.backend.versions(self._key(table), record_id)
+        versions = self._entries(table, record_id)
         if not versions or (version is not None and not 1 <= version <= len(versions)):
             raise StorageError("not_found")
         return _copy(versions[-1 if version is None else version - 1])
@@ -568,7 +604,7 @@ class Storage:
     def history(self, table: str, record_id: str) -> list[Json]:
         """The version, author and time of every version of a record."""
         self._check(table)
-        versions = self.backend.versions(self._key(table), record_id)
+        versions = self._entries(table, record_id)
         if not versions:
             raise StorageError("not_found")
         return [
@@ -586,7 +622,7 @@ class Storage:
         self._check(table)
         if not self.tables[table]["deletable"]:
             raise StorageError("immutable")
-        if not self.backend.versions(self._key(table), record_id):
+        if not self._entries(table, record_id):
             raise StorageError("not_found")
         self.backend.remove(self._key(table), record_id)
         self._tell({"table": table, "id": record_id, "version": None, "author": author})
